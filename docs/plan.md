@@ -38,7 +38,7 @@ Interaction rules:
 - **Score strip:** the Recorder updates it from the scoreboard. The Athlete's own points add to it automatically. Sub In, Sub Out and End Game record a Score Snapshot, and End Game requires one in every sport. Scores are whole numbers from 0 to 999.
 - **Pitches (optional):** Ball · Called strike · Swinging strike · Foul. The count shows only when they're used.
 - **Softball/baseball Outcomes:** 1B, 2B, 3B, HR · Walk, Hit by pitch, Error, Fielder's choice · Strikeout, Ground out, Fly out, Line out · Sac fly, Sac bunt. Then the RBI chips 0–4. Once the Athlete is on base, tap 2nd, 3rd, Scored, Out, or Stole. A new Period takes the Athlete off base. While the RBI chips or the base moves are up, the batting line is hidden.
-- **Button Size:** Compact, Standard, Bleacher. Bleacher splits the basketball live screen into two swipe pages (Shots | Other stats).
+- **Button Size:** Compact, Standard, Bleacher. Bleacher splits the basketball live screen into two swipe pages (Shots | Other stats). A sideways swipe that starts elsewhere on the live screen turns the page too, except on the open Shifts list and the End Game form.
 - **Field mode:** forces the light theme, for bright sun. A sun button in the live screen's period row and a Field mode button in Settings under Button Size switch it. It stays on until turned off and is never uploaded.
 - **Theme:** dark on every phone until Field mode is on. Color only carries meaning: green for make, red for miss, neutral for counting tiles. StatElite uses its own palette.
 
