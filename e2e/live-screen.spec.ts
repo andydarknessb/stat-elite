@@ -346,6 +346,26 @@ test.describe('under dark', () => {
   });
 });
 
+// a real finger swipe from a point by (dx, dy), through Chromium's touch pipeline; the finger rests before it lifts, so the release carries no fling
+async function swipe(page: Page, from: { x: number; y: number }, dx: number, dy = 0, end: 'touchEnd' | 'touchCancel' = 'touchEnd') {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [from] });
+  for (let i = 1; i <= 10; i++) {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: from.x + (dx * i) / 10, y: from.y + (dy * i) / 10 }] });
+    await page.waitForTimeout(20);
+  }
+  await page.waitForTimeout(150);
+  await cdp.send('Input.dispatchTouchEvent', { type: end, touchPoints: [] });
+  await cdp.detach();
+}
+
+// the centre of a control on screen, where a finger lands on it
+async function centre(locator: Locator) {
+  const box = await locator.boundingBox();
+  if (!box) throw new Error('the element is not on screen');
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+}
+
 test.describe('on a touchscreen', () => {
   test.use({ hasTouch: true });
 
@@ -355,19 +375,134 @@ test.describe('on a touchscreen', () => {
     await startGame(page);
 
     const endGame = page.locator('.period-row').getByRole('button', { name: 'End Game', exact: true });
-    const box = await endGame.boundingBox();
-    if (!box) throw new Error('End Game is not on screen');
-    const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    const at = await centre(endGame);
 
-    await page.touchscreen.tap(centre.x, centre.y);
+    await page.touchscreen.tap(at.x, at.y);
     await expect(endGame).toHaveAttribute('aria-expanded', 'true');
     await expect(page.getByRole('button', { name: 'Save Final Score', exact: true })).toBeInViewport({ ratio: 1 });
 
     // the same tap again lands on Keep playing, which sits where End Game was; the Game stays live
-    await page.touchscreen.tap(centre.x, centre.y);
+    await page.touchscreen.tap(at.x, at.y);
     // a Game closes asynchronously, so give a tap that would end it time to land before the check
     await page.waitForTimeout(1000);
     await expect(page.getByRole('region', { name: 'Game Complete' })).toHaveCount(0);
+  });
+
+  test('at Bleacher a sideways swipe from the score strip, the dock, the top of the screen or the switch turns the page', async ({ page, browserName }) => {
+    test.skip(browserName !== 'chromium', 'the swipe is sent over CDP, which only Chromium has');
+    await addFirstAthlete(page);
+    await startGame(page, { buttonSize: 'Bleacher' });
+    const shots = page.getByRole('button', { name: 'Shots', exact: true });
+    const other = page.getByRole('button', { name: 'Other stats', exact: true });
+    const oreb = page.getByRole('button', { name: /^OREB \d+$/ });
+
+    // right of the strip's centre, so the swipe has room to move left
+    const strip = await centre(page.getByRole('region', { name: 'Score', exact: true }));
+    await swipe(page, { x: 300, y: strip.y }, -200);
+    await expect(other).toHaveAttribute('aria-pressed', 'true');
+    await expect(oreb).toBeInViewport();
+
+    // on the dock's Undo button, left of its centre so the swipe has room to move right
+    const undo = await centre(page.getByRole('button', { name: /^Undo \(last Event\)/ }));
+    await swipe(page, { x: 90, y: undo.y }, 200);
+    await expect(shots).toHaveAttribute('aria-pressed', 'true');
+    await expect(oreb).not.toBeInViewport();
+
+    // the top of the screen, above the Shift row
+    await swipe(page, { x: 300, y: 12 }, -200);
+    await expect(other).toHaveAttribute('aria-pressed', 'true');
+    await expect(oreb).toBeInViewport();
+
+    // on the Shots switch button, which sits at the left so the swipe has room to move right
+    await swipe(page, await centre(shots), 200);
+    await expect(shots).toHaveAttribute('aria-pressed', 'true');
+    await expect(oreb).not.toBeInViewport();
+  });
+
+  test('at Bleacher a swipe that starts on a button turns the page and does not tap the button', async ({ page, browserName }) => {
+    test.skip(browserName !== 'chromium', 'the swipe is sent over CDP, which only Chromium has');
+    await addFirstAthlete(page);
+    await startGame(page, { buttonSize: 'Bleacher' });
+    const shots = page.getByRole('button', { name: 'Shots', exact: true });
+    const other = page.getByRole('button', { name: 'Other stats', exact: true });
+
+    // a tap on the Opponent +1 would have made the score 1; it sits right of centre, so the swipe has room to move left
+    const opponentScore = page.getByRole('group', { name: 'Opponent', exact: true }).locator('.count');
+    await swipe(page, await centre(page.getByRole('button', { name: 'Opponent +1', exact: true })), -200);
+    await expect(other).toHaveAttribute('aria-pressed', 'true');
+    await expect(opponentScore).toHaveText('0');
+
+    // a tap on Sub In would have made it Sub Out; it sits at the left edge, so the swipe goes right
+    await swipe(page, await centre(page.getByRole('button', { name: 'Sub In', exact: true })), 200);
+    await expect(shots).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('button', { name: 'Sub In', exact: true })).toBeVisible();
+
+    // a tap on End Game would have opened the Final Score form; it sits right of centre, so the swipe goes left
+    const endGame = page.locator('.period-row').getByRole('button', { name: 'End Game', exact: true });
+    await swipe(page, await centre(endGame), -200);
+    await expect(other).toHaveAttribute('aria-pressed', 'true');
+    await expect(endGame).not.toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByRole('button', { name: 'Save Final Score', exact: true })).toHaveCount(0);
+  });
+
+  test('at Bleacher a short swipe, a swipe more up and down than sideways, or a cancelled one leaves the page where it is', async ({ page, browserName }) => {
+    test.skip(browserName !== 'chromium', 'the swipe is sent over CDP, which only Chromium has');
+    await addFirstAthlete(page);
+    await startGame(page, { buttonSize: 'Bleacher' });
+    const shots = page.getByRole('button', { name: 'Shots', exact: true });
+    const oreb = page.getByRole('button', { name: /^OREB \d+$/ });
+
+    const from = { x: 300, y: (await centre(page.getByRole('region', { name: 'Score', exact: true }))).y };
+    await swipe(page, from, -30);
+    // a page turn animates, so give one that would have started time to land before the check
+    await page.waitForTimeout(600);
+    await expect(shots).toHaveAttribute('aria-pressed', 'true');
+    await expect(oreb).not.toBeInViewport();
+
+    await swipe(page, from, -60, -150);
+    await page.waitForTimeout(600);
+    await expect(shots).toHaveAttribute('aria-pressed', 'true');
+    await expect(oreb).not.toBeInViewport();
+
+    // a full swipe the system cancels was no swipe
+    await swipe(page, from, -200, 0, 'touchCancel');
+    await page.waitForTimeout(600);
+    await expect(shots).toHaveAttribute('aria-pressed', 'true');
+    await expect(oreb).not.toBeInViewport();
+  });
+
+  test('at Bleacher a swipe that starts in a sideways scroller or the End Game form is left to the browser', async ({ page, browserName }) => {
+    test.skip(browserName !== 'chromium', 'the swipe is sent over CDP, which only Chromium has');
+    await addFirstAthlete(page);
+    await startGame(page, { buttonSize: 'Bleacher' });
+    const shots = page.getByRole('button', { name: 'Shots', exact: true });
+    const oreb = page.getByRole('button', { name: /^OREB \d+$/ });
+
+    // the Shots page scrolls sideways itself, and a drag under half its width springs back
+    await swipe(page, await centre(page.getByRole('img', { name: 'Half court' })), -100);
+    // a page turn animates, so give one that would have started time to land before the check
+    await page.waitForTimeout(1000);
+    await expect(shots).toHaveAttribute('aria-pressed', 'true');
+    await expect(oreb).not.toBeInViewport();
+
+    // one closed Shift, with its Shifts list open: the list scrolls sideways itself, and it sits right of Sub In
+    await page.getByRole('button', { name: 'Sub In', exact: true }).click();
+    await page.getByRole('button', { name: 'Sub Out', exact: true }).click();
+    await page.getByRole('region', { name: 'Shift', exact: true }).getByRole('button', { expanded: false }).click();
+    const list = await centre(page.getByRole('list', { name: 'Shifts' }));
+    await swipe(page, { x: 300, y: list.y }, -200);
+    // a page turn animates, so give one that would have started time to land before the check
+    await page.waitForTimeout(1000);
+    await expect(shots).toHaveAttribute('aria-pressed', 'true');
+    await expect(oreb).not.toBeInViewport();
+
+    // the End Game form's inputs take drags
+    await page.getByRole('button', { name: 'End Game', exact: true }).click();
+    await swipe(page, await centre(page.getByLabel('Opponent final')), -100);
+    // a page turn animates, so give one that would have started time to land before the check
+    await page.waitForTimeout(1000);
+    await expect(shots).toHaveAttribute('aria-pressed', 'true');
+    await expect(oreb).not.toBeInViewport();
   });
 });
 
