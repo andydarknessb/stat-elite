@@ -1742,7 +1742,7 @@ function Diamond({ onBase }: { onBase: Base }) {
   );
 }
 
-/** Bleacher: two swipe pages, Shots then Other stats, under a switch that shows the page in view and scrolls to the other on tap, and a sideways swipe from anywhere else on the live screen turns the page too (#247). */
+/** Bleacher: two swipe pages, Shots then Other stats, under a switch that shows the page in view and scrolls to the other on tap, and a sideways swipe that starts off the pages turns the page too (#247). */
 function BleacherPages({ shots, otherStats }: { shots: ReactNode; otherStats: ReactNode }) {
   const pages = useRef<HTMLDivElement>(null);
   const [inView, setInView] = useState<'Shots' | 'Other stats'>('Shots');
@@ -1755,9 +1755,9 @@ function BleacherPages({ shots, otherStats }: { shots: ReactNode; otherStats: Re
     const el = pages.current;
     if (el) el.scrollTo({ left: page === 'Other stats' ? el.clientWidth : 0, behavior: 'smooth' });
   };
-  // a sideways swipe that starts anywhere on the live screen turns the page, so a thumb on the dock or the score strip works too
+  // a sideways swipe that starts off the pages turns the page, so a thumb on the dock or the score strip works too
   useEffect(() => {
-    // where a swipe started, copied out of the touch; .pages and the open Shifts list scroll sideways themselves, and the End Game form's inputs take drags, so a touch there is left to the browser
+    // where a swipe started, copied out of the touch; .pages and the open Shifts list scroll sideways themselves, and the End Game form sits over the pages, so a touch there is left to the browser
     let start: { x: number; y: number } | undefined;
     const onTouchStart = (e: TouchEvent) => {
       start = e.touches.length === 1 && !(e.target as Element).closest('.pages, .shift-list, form') ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : undefined;

@@ -485,7 +485,7 @@ test.describe('on a touchscreen', () => {
     await expect(shots).toHaveAttribute('aria-pressed', 'true');
     await expect(oreb).not.toBeInViewport();
 
-    // one closed Shift, with its Shifts list open: the list scrolls sideways itself, and it sits right of Sub In
+    // one closed Shift, with its Shifts list open: the list is a sideways scroller, so a touch on it is left alone even with nothing to scroll, and it sits right of Sub In
     await page.getByRole('button', { name: 'Sub In', exact: true }).click();
     await page.getByRole('button', { name: 'Sub Out', exact: true }).click();
     await page.getByRole('region', { name: 'Shift', exact: true }).getByRole('button', { expanded: false }).click();
@@ -496,7 +496,7 @@ test.describe('on a touchscreen', () => {
     await expect(shots).toHaveAttribute('aria-pressed', 'true');
     await expect(oreb).not.toBeInViewport();
 
-    // the End Game form's inputs take drags
+    // the End Game form sits over the pages, so a drag that starts on its input is left alone
     await page.getByRole('button', { name: 'End Game', exact: true }).click();
     await swipe(page, await centre(page.getByLabel('Opponent final')), -100);
     // a page turn animates, so give one that would have started time to land before the check
