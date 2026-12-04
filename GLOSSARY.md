@@ -194,6 +194,10 @@ _Avoid_: Bleacher Mode, Oversized, target resizing
 The light, high-contrast theme for bright sun, switched from Settings or the live screen. The app is dark otherwise, whatever the device's setting.
 _Avoid_: sun mode, outdoor mode, light mode
 
+**Sync**:
+A Phone exchanging rows with the server: the Outbox's rows upload, and the rows the Account can see download. It happens only while the app is open.
+_Avoid_: refresh, replication, backup
+
 **Outbox**:
 The rows on a Phone waiting to upload, in the order they were written.
 _Avoid_: sync queue, upload list

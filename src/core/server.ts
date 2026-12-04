@@ -43,6 +43,7 @@ export class RowRefused extends Error {
   }
 }
 
+// shortcut: four addresses (these three and too-soon@example.com in signIn) switch the stand-in's faults, and a fifth is not added; upgrade when a spec needs a fault they cannot express: that fault and all four move to the stand-in on globalThis (serverFor) together
 // the stand-in's one address whose uploads the server refuses, so a spec can reach the Refused Row notice (#208)
 const REFUSED_EMAIL = 'refused@example.com';
 // the stand-in's one address whose first Invite accept and first Members load fail without a refusal, so a spec can reach Retry (#210, #278)
