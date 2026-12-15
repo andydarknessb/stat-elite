@@ -1,4 +1,4 @@
-import type { AthleteRow, Store } from './store';
+import type { Store } from './store';
 
 /** Settings key prefix, one per Athlete another account owns and shared with this phone (ADR 0004). */
 const SHARED = 'shared:';
@@ -56,14 +56,14 @@ export function createOtherPhones(store: Store) {
     await store.settings.bulkDelete(athleteIds.map((id) => REMOVED + id));
   }
 
-  /** The removal lines this Phone holds, named, until each one's OK clears it (ADR 0004). */
+  /** The removal lines this Phone holds, named, until each one's OK clears it (ADR 0004). It awaits only the store, so a live read keeps observing. */
   async function removedAthletes(): Promise<{ id: string; name: string }[]> {
     const lines = await store.settings.where('key').startsWith(REMOVED).toArray();
     return lines.map(({ key, value }) => ({ id: key.slice(REMOVED.length), name: value }));
   }
 
   /** An Owner's phone keeps each Athlete's Members as it last saw them: a kept one this read lacks is gone, and its line waits for OK (ADR 0004). */
-  async function keepMembers(athlete: AthleteRow, members: { member_id: string; label: string }[]): Promise<void> {
+  async function keepMembers(athlete: { id: string; name: string }, members: { member_id: string; label: string }[]): Promise<void> {
     // a Member listed again is no Member gone: its line, if it still waits for OK, goes
     await store.settings.bulkDelete(members.map((m) => goneKey(athlete.id, m.member_id)));
     const kept = (await store.settings.get(MEMBERS + athlete.id))?.value;
@@ -84,7 +84,7 @@ export function createOtherPhones(store: Store) {
     }
   }
 
-  /** The gone Member lines this Phone holds, named, until each one's OK clears it (ADR 0004). */
+  /** The gone Member lines this Phone holds, named, until each one's OK clears it (ADR 0004). It awaits only the store, so a live read keeps observing. */
   async function goneMembers(): Promise<GoneMember[]> {
     const lines = await store.settings.where('key').startsWith(GONE).toArray();
     return lines.map(({ value }) => JSON.parse(value) as GoneMember);
@@ -95,7 +95,7 @@ export function createOtherPhones(store: Store) {
     await store.settings.delete(goneKey(athleteId, memberId));
   }
 
-  /** Clears the markers of dropped Athletes and of their Games. A removal line stays: it is written after the drop. */
+  /** Clears the markers of dropped Athletes and of their Games. `removed:` is not cleared here: the download writes it after the drop. */
   async function forgetAthletes(athleteIds: string[], gameIds: string[]): Promise<void> {
     await store.settings.bulkDelete([...athleteIds.map((id) => SHARED + id), ...athleteIds.map((id) => MEMBERS + id), ...gameIds.map((id) => RECEIVED + id)]);
     for (const id of athleteIds) await store.settings.where('key').startsWith(GONE + id + ' ').delete();
