@@ -4822,6 +4822,7 @@ test("a Game in a Season whose number is blank is marked with the Athlete's init
   const during = await scoredOn(core, athleteId, '2026-10-30');
   expect((await core.gameCard(during))?.mark).toBe('CJ');
   expect((await core.gameCard(before))?.mark).toBe('12');
+});
 
 test('a Season for an Athlete the Phone does not hold is refused, and nothing is queued', async () => {
   const { core, inspect } = setup(new Date(2026, 9, 30, 12));
