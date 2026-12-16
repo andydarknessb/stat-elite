@@ -114,7 +114,7 @@ test("Game setup's Three-Pointers follow the Athlete's last recorded basketball 
   const athleteId = await t.core.addAthlete({ name: 'Casey' });
   expect((await t.core.gameSetup(athleteId)).threePointers).toBe(true);
 
-  await coreAt(t, '2026-10-28T18:00:00Z').startGame({ athleteId, ...GAME_SETUP, sport: 'basketball', periodFormat: 'quarters', threePointers: false });
+  await coreAt(t, '2026-10-28T18:00:00Z').startGame({ athleteId, ...GAME_SETUP, gameDate: '2026-10-28', sport: 'basketball', periodFormat: 'quarters', threePointers: false });
   expect((await t.core.gameSetup(athleteId)).threePointers).toBe(false);
 
   await coreAt(t, '2026-10-29T18:00:00Z').startGame({ athleteId, opponentName: 'Rams', gameDate: '2026-10-29', sport: 'softball', periodFormat: 'innings' });
@@ -131,8 +131,8 @@ test('Game setup skips a removed basketball Game, so the Game before it sets Thr
   const t = setup(new Date(2026, 9, 30, 12));
   const athleteId = await t.core.addAthlete({ name: 'Casey' });
   await signInWithCode(t.core, 'casey@example.com');
-  await coreAt(t, '2026-10-28T18:00:00Z').startGame({ athleteId, ...GAME_SETUP, sport: 'basketball', periodFormat: 'quarters', threePointers: false });
-  const removed = await coreAt(t, '2026-10-29T18:00:00Z').startGame({ athleteId, ...GAME_SETUP, sport: 'basketball', periodFormat: 'quarters' });
+  await coreAt(t, '2026-10-28T18:00:00Z').startGame({ athleteId, ...GAME_SETUP, gameDate: '2026-10-28', sport: 'basketball', periodFormat: 'quarters', threePointers: false });
+  const removed = await coreAt(t, '2026-10-29T18:00:00Z').startGame({ athleteId, ...GAME_SETUP, gameDate: '2026-10-29', sport: 'basketball', periodFormat: 'quarters' });
   await t.core.endGame(removed, { teamScore: 0, opponentScore: 0 });
   await t.core.removeGame(removed);
 
@@ -4026,6 +4026,17 @@ test('the Games feed files a Backlogged Game under its played date and marks it,
   ]);
 });
 
+test("a Game dated after today is refused by Game setup, with no row written, and a Game dated today is not", async () => {
+  const t = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await t.core.addAthlete({ name: 'Casey' });
+  const start = (gameDate: string) =>
+    t.core.startGame({ athleteId, opponentName: 'Hawks', gameDate, sport: 'basketball', periodFormat: 'quarters' });
+  await expect(start('2026-10-31')).rejects.toThrow("A Game can't be dated after today.");
+  expect(await t.inspect.games.count()).toBe(0);
+  await expect(start('2026-10-30')).resolves.toEqual(expect.any(String));
+  expect(await t.inspect.games.count()).toBe(1);
+});
+
 test('a Backlogged Game is refused, with no row written, for each entry the form must not save', async () => {
   const t = setup(new Date(2026, 9, 30, 12));
   const athleteId = await t.core.addAthlete({ name: 'Casey' });
@@ -5103,11 +5114,13 @@ test("softball's picker keeps its own Seasons", async () => {
 
 // a future Season with a finished Game is listed in the picker, after the current one (ADR 0011)
 test("a Game dated after a future Season's start is in that Season's entry, which follows the current one", async () => {
-  const { core } = setup(new Date(2026, 9, 30, 12));
+  const t = setup(new Date(2026, 9, 30, 12));
+  const { core } = t;
   const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
   await scoredOn(core, athleteId, '2026-10-29');
   const future = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-11-15', jerseyNumber: '9' });
-  await scoredOn(core, athleteId, '2026-11-20');
+  // made on that day's clock, since startGame refuses a Game dated after today; the picker reads it from the 2026-10-30 core
+  await scoredOn(coreAt(t, '2026-11-20T12:00:00'), athleteId, '2026-11-20');
 
   const feed = await core.gameFeed(athleteId);
   // the first Season is the current one, so it comes first; the future Season has a Game, so it is listed
@@ -5121,7 +5134,8 @@ test("a Game dated after a future Season's start is in that Season's entry, whic
 });
 
 test('every finished Game of a sport is counted by exactly one entry of the picker', async () => {
-  const { core } = setup(new Date(2026, 9, 30, 12));
+  const t = setup(new Date(2026, 9, 30, 12));
+  const { core } = t;
   const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
   const a = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-10', jerseyNumber: '5' });
   const b = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-20', jerseyNumber: '6' });
@@ -5132,7 +5146,7 @@ test('every finished Game of a sport is counted by exactly one entry of the pick
   await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-12-01', jerseyNumber: '3' });
   const s = await core.startSeason({ athleteId, sport: 'softball', startDate: '2026-10-28', jerseyNumber: '4' });
   for (const day of ['05', '12', '23', '29']) await scoredOn(core, athleteId, `2026-10-${day}`);
-  await scoredOn(core, athleteId, '2026-11-20');
+  await scoredOn(coreAt(t, '2026-11-20T12:00:00'), athleteId, '2026-11-20');
   // a softball Game before its Season, and one in it
   for (const gameDate of ['2026-10-27', '2026-10-29']) {
     const gameId = await core.startGame({ athleteId, opponentName: 'Rams', gameDate, sport: 'softball', periodFormat: 'innings' });
