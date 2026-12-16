@@ -870,7 +870,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
       return id;
     },
 
-    /** Edits a started Season's start date and number; its sport stays. Any Phone holding the Athlete may edit one. Refused, with no row written, for a date another Season of the sport already starts on (ADR 0011); an edit later than a removal brings the Season back, as the latest edit wins (ADR 0001). */
+    /** Edits a started Season's start date and number; its sport stays. Any Phone holding the Athlete may edit one. Refused, with no row written, for a move onto a date another Season of the sport already starts on (ADR 0011); an edit that keeps its date saves, even beside a twin, and an edit later than a removal brings the Season back, as the latest edit wins (ADR 0001). */
     async editSeason({ id, startDate, jerseyNumber }: { id: string; startDate: string; jerseyNumber: string }): Promise<void> {
       // the pattern alone lets 2026-02-31 through, so the day must be a real one too
       if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !isRealDay(startDate)) throw new Error(SEASON_NEEDS_DATE);
@@ -878,8 +878,9 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
       await write([store.seasons], async () => {
         const season = await store.seasons.get(id);
         if (!season || season.removed) throw new Error(SEASON_NOT_STARTED);
-        // its own date is no clash: only another Season of the sport on the same date refuses the edit
-        const taken = (await seasonsOf(season.athlete_id)).some((s) => s.id !== id && s.sport === season.sport && s.start_date === startDate);
+        // only a move onto another Season's date is refused: a Season that keeps its date saves, even beside a twin from another Phone
+        const moved = startDate !== season.start_date;
+        const taken = moved && (await seasonsOf(season.athlete_id)).some((s) => s.id !== id && s.sport === season.sport && s.start_date === startDate);
         if (taken) throw new Error(SEASON_EDIT_REFUSED);
         // removed is written as false: this edit is the Season's latest word, so it brings back a removal it is later than
         await store.seasons.update(id, { start_date: startDate, jersey_number: jerseyNumber.trim() || null, removed: false, updated_at: now() });
