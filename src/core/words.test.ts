@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import type { AthleteFate } from './appCore';
 import type { Undoable } from './eventLog';
-import { clockOf, fateLine, gameDateText, initials, periodStartLabel, rateText, resultOf, shotTallyText, syncText, undoLabel, zoneLabel } from './words';
+import { clockOf, fateLine, gameDateText, initials, periodStartLabel, rateText, resultOf, seasonLabel, shotTallyText, syncText, undoLabel, zoneLabel } from './words';
 
 const GAME_DATE_ROWS = [
   ['2026-11-05', 'Thu, Nov 5'],
@@ -111,4 +111,18 @@ it.each([
   [tally(true, [0, 0], [1, 1], 1), '2PT 0/0 · 3PT 0/0 · FT 1/1 · 1 pt'],
 ])('shotTallyText(%j) is %s', (counts, text) => {
   expect(shotTallyText(counts)).toBe(text);
+});
+
+it.each([
+  [{ startDate: '2026-11-03' }, '2026-12-15', 'Nov 2026 to now'],
+  [{ startDate: '2026-11-03' }, '2026-11-03', 'Nov 2026 to now'],
+  [{ startDate: '2026-03-10', endDate: '2026-11-03' }, '2026-12-15', 'Mar to Nov 2026'],
+  [{ startDate: '2025-11-20', endDate: '2026-03-10' }, '2026-12-15', 'Nov 2025 to Mar 2026'],
+  [{ endDate: '2026-03-10' }, '2026-12-15', 'Before Mar 2026'],
+  [{}, '2026-12-15', 'Up to now'],
+  [{ startDate: '2027-01-05' }, '2026-12-15', 'From Jan 2027'],
+  [{ startDate: '2026-11-03', endDate: '2027-01-05' }, '2026-12-15', 'Nov 2026 to now'],
+  [{ startDate: '2026-01-15', endDate: '2026-12-01' }, '2026-12-15', 'Jan to Dec 2026'],
+] as [{ startDate?: string; endDate?: string }, string, string][])('seasonLabel(%j, today %s) is %s', (season, today, label) => {
+  expect(seasonLabel(season, today)).toBe(label);
 });

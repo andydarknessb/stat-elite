@@ -360,3 +360,45 @@ test('after the Owner deletes their Account, the Member who inherits the Athlete
   await member.core.startSeason({ athleteId, sport: 'softball', startDate: '2026-10-02', jerseyNumber: '3' });
   await settled(member);
 });
+
+// a Phone whose clock the test moves: a download takes a row only when its edit is strictly later (ADR 0001)
+function phoneAt(db: PGlite, at: string) {
+  const name = `supabase-scenario-${++stores}`;
+  const server = createSupabaseServer(supabaseDouble(db));
+  const clock = { at };
+  const core = createAppCore({ clock: () => new Date(clock.at), store: openStore(name), server });
+  return { core, inspect: openStore(name), clock };
+}
+
+test("a Member's Phone edits and then removes a Season, and the Owner's Phone shows each result after Sync", async () => {
+  const db = await schemaDatabase();
+  const owner = phone(db);
+  const member = phoneAt(db, '2026-10-30T19:00:00Z');
+
+  await signIn(owner.core, 'casey@example.com');
+  const athleteId = await owner.core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  const id = await owner.core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-01', jerseyNumber: '7' });
+  await settled(owner);
+  const token = await owner.core.createInvite(athleteId);
+
+  await signIn(member.core, 'sam@example.com');
+  await member.core.acceptInvite(token);
+  await member.core.refresh();
+  await settled(member);
+
+  await member.core.editSeason({ id, startDate: '2026-09-15', jerseyNumber: '9' });
+  await settled(member);
+  await owner.core.refresh();
+  await settled(owner);
+  expect(await owner.inspect.seasons.get(id)).toMatchObject({ start_date: '2026-09-15', jersey_number: '9' });
+  expect((await owner.core.home()).athlete?.numbers.basketball).toBe('9');
+
+  // the removal is stamped later than the edit, so the Owner's download takes it
+  member.clock.at = '2026-10-30T20:00:00Z';
+  await member.core.removeSeason(id);
+  await settled(member);
+  await owner.core.refresh();
+  await settled(owner);
+  expect((await owner.core.home()).athlete?.numbers.basketball).toBe('12');
+  expect((await owner.core.seasons(athleteId)).filter((entry) => entry.id !== undefined)).toEqual([]);
+});
