@@ -192,9 +192,14 @@ export type Season = ({ sport: 'basketball'; line: Line } | { sport: 'softball' 
   startDate?: string;
 };
 
-/** The Games feed: each sport's current Season, for each sport with a finished Game or a current Season, and every finished Game, newest first. */
+/** A Season the Games tab can pick: its stats, and its label from its dates (seasonLabel). */
+export type PickedSeason = Season & { label: string };
+
+/** The Games feed: each sport's current Season, the Seasons the Games tab can pick, and every finished Game, newest first. */
 export interface GameFeed {
   seasons: Season[];
+  /** Every Season the Games tab's picker can show, sport by sport: the current Season first, then each other Season with a finished Game, whenever it starts, newest first (ADR 0011). */
+  picker: PickedSeason[];
   games: FeedGame[];
 }
 
@@ -298,6 +303,10 @@ const baserunningOfGames = (games: LiveGame[]): Baserunning => ({
   runs: games.reduce((total, game) => total + game.baserunning.runs, 0),
   stolenBases: games.reduce((total, game) => total + game.baserunning.stolenBases, 0),
 });
+
+// a Season's stats over its Games: the basketball line, else the softball or baseball batting and baserunning
+const statsOf = (sport: GameRow['sport'], games: LiveGame[]): Season =>
+  sport === 'basketball' ? { sport, line: lineOf(games) } : { sport, batting: battingOfGames(games), baserunning: baserunningOfGames(games) };
 
 // Today, Yesterday, This Week (2 to 6 days back), else Earlier; both dates are local calendar days, so the difference is whole days
 const groupOf = (gameDate: string, today: string): FeedGame['group'] => {
@@ -1171,7 +1180,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
 
     liveGame,
 
-    /** The Games feed: each sport's current Season (ADR 0011), and every finished Game, newest first. */
+    /** The Games feed: each sport's current Season, the Seasons the Games tab's picker lists, and every finished Game, newest first (ADR 0011). */
     async gameFeed(athleteId: string): Promise<GameFeed> {
       // shortcut: reads every Game's Events on each feed read, fine for one Athlete's season; upgrade with a stored season line when the feed reads slow
       const today = localDate(clock());
@@ -1179,21 +1188,38 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
       const rows = await gamesNewestFirst(athleteId);
       const finished = (await Promise.all(rows.map((row) => finishedGame(row, today, seasonRows)))).flatMap((f) => (f ? [f] : []));
       const games = finished.map(({ row }) => row);
+      // the finished Games of a sport that belong to one Season; the first Season's have no id, so they match an undefined one
+      const gamesIn = (sport: GameRow['sport'], seasonId?: string) =>
+        finished.filter(({ live, row }) => live.sport === sport && row.season === seasonId).map(({ live }) => live);
       // a sport has a season once a Game of it is finished in any Season, or its current Season has started; with neither, the basketball season reads zero, as Home always has
-      const seasons: Season[] = (['basketball', 'softball', 'baseball'] as const).flatMap((sport) => {
+      const sports = (['basketball', 'softball', 'baseball'] as const).filter(
+        (sport) => seasonOn(seasonRows, sport, today) || finished.some(({ live }) => live.sport === sport),
+      );
+      const seasons: Season[] = sports.map((sport) => {
         const current = seasonOn(seasonRows, sport, today);
-        if (!current && !finished.some(({ live }) => live.sport === sport)) return [];
-        // the current Season's Games; the first Season's have no id, so they match an undefined one
-        const played = finished.filter(({ live, row }) => live.sport === sport && row.season === current?.id).map(({ live }) => live);
         // a first Season carries neither key at all (ADR 0011)
         const season = current ? { id: current.id, startDate: current.start_date } : {};
-        return [
-          sport === 'basketball'
-            ? { sport, line: lineOf(played), ...season }
-            : { sport, batting: battingOfGames(played), baserunning: baserunningOfGames(played), ...season },
-        ];
+        return { ...statsOf(sport, gamesIn(sport, current?.id)), ...season };
       });
-      return { seasons: seasons.length > 0 ? seasons : [{ sport: 'basketball', line: lineOf([]) }], games };
+      const picker: PickedSeason[] = sports.flatMap((sport) => {
+        const current = seasonOn(seasonRows, sport, today);
+        // every Season of the sport, newest first, future ones included: a started Season ends where the next newer one starts
+        const ofSport = seasonRows.filter((s) => s.sport === sport).sort((a, b) => bySeasonOrder(b, a));
+        // one candidate per Season, newest first, then the first Season (no row), which ends at the oldest Season's start
+        const candidates: { row?: SeasonRow; endDate?: string }[] = [
+          ...ofSport.map((row, i) => ({ row, endDate: ofSport[i - 1]?.start_date })),
+          { endDate: ofSport.at(-1)?.start_date },
+        ];
+        // listed when it is the current Season or a finished Game of the sport is in it, whenever it starts (ADR 0011)
+        const listed = candidates.filter(({ row }) => row?.id === current?.id || gamesIn(sport, row?.id).length > 0);
+        // the current Season first, then the others newest first
+        const ordered = [...listed.filter(({ row }) => row?.id === current?.id), ...listed.filter(({ row }) => row?.id !== current?.id)];
+        return ordered.map(({ row, endDate }) => {
+          const dates = row ? { id: row.id, startDate: row.start_date } : {};
+          return { ...statsOf(sport, gamesIn(sport, row?.id)), ...dates, label: seasonLabel({ startDate: row?.start_date, endDate }, today) };
+        });
+      });
+      return { seasons: seasons.length > 0 ? seasons : [{ sport: 'basketball', line: lineOf([]) }], picker, games };
     },
 
     /** A finished Game's summary; undefined while the Game is still in progress, or once it is removed. */

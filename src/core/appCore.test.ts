@@ -4683,7 +4683,8 @@ test('a Season that starts after today changes nothing today', async () => {
   const homeBefore = await core.home();
 
   await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-11-15', jerseyNumber: '7' });
-  expect(await core.gameFeed(athleteId)).toEqual(feedBefore);
+  // the one change: a Season set after today ends the first Season's picker label, as Edit Athlete's list does (ADR 0011)
+  expect(await core.gameFeed(athleteId)).toEqual({ ...feedBefore, picker: [{ ...feedBefore.picker[0], label: 'Before Nov 2026' }] });
   expect(await core.home()).toEqual(homeBefore);
 });
 
@@ -5010,4 +5011,149 @@ test('a Season that shares its start date with another keeps its date and takes 
 
   // a move away from the shared date saves
   await expect(core.editSeason({ id: a, startDate: '2026-10-21', jerseyNumber: '8' })).resolves.toBeUndefined();
+});
+
+// the Games tab's picker (ADR 0011): each sport's Seasons, the current one first, each counting its own Games
+test("the feed's picker has a sport's Seasons, the current one first, each counting its own Games", async () => {
+  const { core } = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  await scoredOn(core, athleteId, '2026-10-27');
+  await scoredOn(core, athleteId, '2026-10-28');
+  const id = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-29', jerseyNumber: '7' });
+  await scoredOn(core, athleteId, '2026-10-30');
+
+  const feed = await core.gameFeed(athleteId);
+  expect(feed.picker).toEqual([
+    { sport: 'basketball', line: expect.objectContaining({ points: 1 }), id, startDate: '2026-10-29', label: 'Oct 2026 to now' },
+    { sport: 'basketball', line: expect.objectContaining({ points: 2 }), label: 'Before Oct 2026' },
+  ]);
+  expect(feed.games.filter((g) => g.season === id)).toHaveLength(1);
+  expect(feed.games.filter((g) => g.season === undefined)).toHaveLength(2);
+  // seasons keeps its shape: one basketball entry, the current Season, with no label
+  expect(feed.seasons).toEqual([{ sport: 'basketball', line: expect.objectContaining({ points: 1 }), id, startDate: '2026-10-29' }]);
+  expect(Object.keys(feed.seasons[0]).includes('label')).toBe(false);
+});
+
+test('a sport with no started Season has one entry in the picker, and an Athlete with no Game has none', async () => {
+  const { core } = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  await scoredOn(core, athleteId, '2026-10-29');
+
+  const feed = await core.gameFeed(athleteId);
+  expect(feed.picker).toEqual([{ sport: 'basketball', line: expect.objectContaining({ points: 1 }), label: 'Up to now' }]);
+  expect(Object.keys(feed.picker[0]).sort()).toEqual(['label', 'line', 'sport']);
+
+  const sam = await core.addAthlete({ name: 'Sam' });
+  expect((await core.gameFeed(sam)).picker).toEqual([]);
+});
+
+test('the picker leaves out a Season with no finished Game unless it is the current one, and a removed Season', async () => {
+  const { core } = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  const a = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-10', jerseyNumber: '5' });
+  await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-20', jerseyNumber: '6' });
+  const c = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-28', jerseyNumber: '7' });
+  // the Season from 11-15 is left out only because it has no Game: a future Season with a finished Game is listed (see the tests below)
+  await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-11-15', jerseyNumber: '9' });
+  await scoredOn(core, athleteId, '2026-10-05');
+  await scoredOn(core, athleteId, '2026-10-12');
+  await scoredOn(core, athleteId, '2026-10-29');
+
+  const feed = await core.gameFeed(athleteId);
+  expect(feed.picker.map((s) => s.id)).toEqual([c, a, undefined]);
+  expect(feed.picker.map((s) => s.label)).toEqual(['Oct 2026 to now', 'Oct to Oct 2026', 'Before Oct 2026']);
+
+  // the Game on the 12th falls back into the first Season, which then holds two Games
+  await core.removeSeason(a);
+  const after = await core.gameFeed(athleteId);
+  expect(after.picker.map((s) => s.id)).toEqual([c, undefined]);
+  expect(after.picker[1]).toMatchObject({ line: { points: 2 } });
+
+  // a current Season with no Game of its sport stays, with zero batting
+  const softball = await core.startSeason({ athleteId, sport: 'softball', startDate: '2026-10-30', jerseyNumber: '3' });
+  const withSoftball = await core.gameFeed(athleteId);
+  expect(withSoftball.picker.filter((s) => s.sport === 'softball')).toEqual([
+    { sport: 'softball', batting: expect.objectContaining({ atBats: 0, hits: 0 }), baserunning: { runs: 0, stolenBases: 0 }, id: softball, startDate: '2026-10-30', label: 'Oct 2026 to now' },
+  ]);
+});
+
+test("softball's picker keeps its own Seasons", async () => {
+  const { core } = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  const softballGameOn = async (gameDate: string) => {
+    const gameId = await core.startGame({ athleteId, opponentName: 'Rams', gameDate, sport: 'softball', periodFormat: 'innings' });
+    await core.endGame(gameId, { teamScore: 1, opponentScore: 0 });
+  };
+  await softballGameOn('2026-10-27');
+  const id = await core.startSeason({ athleteId, sport: 'softball', startDate: '2026-10-29', jerseyNumber: '3' });
+  await softballGameOn('2026-10-30');
+  await scoredOn(core, athleteId, '2026-10-30');
+
+  const feed = await core.gameFeed(athleteId);
+  const softballs = feed.picker.filter((s) => s.sport === 'softball');
+  expect(softballs.map((s) => s.id)).toEqual([id, undefined]);
+  expect(softballs.map((s) => s.label)).toEqual(['Oct 2026 to now', 'Before Oct 2026']);
+  for (const season of softballs) {
+    expect(season).toHaveProperty('batting');
+    expect(season).toHaveProperty('baserunning');
+    expect(season).not.toHaveProperty('line');
+  }
+  expect(feed.picker.filter((s) => s.sport === 'basketball')).toHaveLength(1);
+});
+
+// a future Season with a finished Game is listed in the picker, after the current one (ADR 0011)
+test("a Game dated after a future Season's start is in that Season's entry, which follows the current one", async () => {
+  const { core } = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  await scoredOn(core, athleteId, '2026-10-29');
+  const future = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-11-15', jerseyNumber: '9' });
+  await scoredOn(core, athleteId, '2026-11-20');
+
+  const feed = await core.gameFeed(athleteId);
+  // the first Season is the current one, so it comes first; the future Season has a Game, so it is listed
+  expect(feed.picker.map((s) => [s.id, s.label])).toEqual([
+    [undefined, 'Before Nov 2026'],
+    [future, 'From Nov 2026'],
+  ]);
+  expect(feed.picker[0]).toMatchObject({ line: { points: 1 } });
+  expect(feed.picker[1]).toMatchObject({ line: { points: 1 } });
+  expect(feed.seasons).toEqual([{ sport: 'basketball', line: expect.objectContaining({ points: 1 }) }]);
+});
+
+test('every finished Game of a sport is counted by exactly one entry of the picker', async () => {
+  const { core } = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  const a = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-10', jerseyNumber: '5' });
+  const b = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-20', jerseyNumber: '6' });
+  const removed = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-22', jerseyNumber: '8' });
+  await core.removeSeason(removed);
+  const c = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-11-15', jerseyNumber: '9' });
+  // a future Season with no Game: left out of the picker
+  await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-12-01', jerseyNumber: '3' });
+  const s = await core.startSeason({ athleteId, sport: 'softball', startDate: '2026-10-28', jerseyNumber: '4' });
+  for (const day of ['05', '12', '23', '29']) await scoredOn(core, athleteId, `2026-10-${day}`);
+  await scoredOn(core, athleteId, '2026-11-20');
+  // a softball Game before its Season, and one in it
+  for (const gameDate of ['2026-10-27', '2026-10-29']) {
+    const gameId = await core.startGame({ athleteId, opponentName: 'Rams', gameDate, sport: 'softball', periodFormat: 'innings' });
+    await core.endGame(gameId, { teamScore: 1, opponentScore: 0 });
+  }
+
+  const feed = await core.gameFeed(athleteId);
+  // basketball: the current Season, then the future Season with a Game, then the earlier ones newest first
+  expect(feed.picker.filter((p) => p.sport === 'basketball').map((p) => [p.id, p.label])).toEqual([
+    [b, 'Oct 2026 to now'],
+    [c, 'From Nov 2026'],
+    [a, 'Oct to Oct 2026'],
+    [undefined, 'Before Oct 2026'],
+  ]);
+  expect(feed.picker.filter((p) => p.sport === 'softball').map((p) => p.id)).toEqual([s, undefined]);
+
+  for (const { sport } of feed.seasons) {
+    const counted = feed.picker
+      .filter((entry) => entry.sport === sport)
+      .flatMap((entry) => feed.games.filter((g) => g.sport === sport && g.season === entry.id).map((g) => g.id));
+    expect(new Set(counted).size).toBe(counted.length);
+    expect([...counted].sort()).toEqual(feed.games.filter((g) => g.sport === sport).map((g) => g.id).sort());
+  }
 });
