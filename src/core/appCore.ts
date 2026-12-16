@@ -1156,8 +1156,8 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
       if (!game || !summary) return undefined;
       const photo = await store.athletePhotos.get(game.athlete_id);
       const athlete = await store.athletes.get(game.athlete_id);
-      const seasons = await store.seasons.where('athlete_id').equals(game.athlete_id).toArray();
-      const season = seasonOn(seasons, game.sport, game.game_date);
+      // the Season the summary put the Game in, so the card and the feed cannot disagree; with none it is the first Season
+      const season = summary.season ? await store.seasons.get(summary.season) : undefined;
       const line = gameLineText(summary);
       return {
         athlete: summary.athleteName,

@@ -4799,6 +4799,9 @@ test("a Game's share card carries the number of the Season it belongs to", async
   const second = await scoredOn(core, athleteId, '2026-10-30');
   expect((await core.gameCard(first))?.mark).toBe('12');
   expect((await core.gameCard(second))?.mark).toBe('7');
+  // a Game dated on the start date is the new Season's, and a Backlogged Game dated before it is the first Season's
+  expect((await core.gameCard(await scoredOn(core, athleteId, '2026-10-29')))?.mark).toBe('7');
+  expect((await core.gameCard(await core.backlogGame(backlogEntry(athleteId, { gameDate: '2026-10-27' }))))?.mark).toBe('12');
 
   // a basketball Season does not change softball
   const softball = await core.startGame({ athleteId, opponentName: 'Rams', gameDate: '2026-10-30', sport: 'softball', periodFormat: 'innings' });
