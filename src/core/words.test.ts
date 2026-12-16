@@ -123,6 +123,11 @@ it.each([
   [{ startDate: '2027-01-05' }, '2026-12-15', 'From Jan 2027'],
   [{ startDate: '2026-11-03', endDate: '2027-01-05' }, '2026-12-15', 'Nov 2026 to now'],
   [{ startDate: '2026-01-15', endDate: '2026-12-01' }, '2026-12-15', 'Jan to Dec 2026'],
+  // the next Season starts today, so this one is past
+  [{ startDate: '2026-03-10', endDate: '2026-12-15' }, '2026-12-15', 'Mar to Dec 2026'],
+  // the start year is compared with the end date's year, not today's
+  [{ startDate: '2025-03-01', endDate: '2025-11-01' }, '2026-12-15', 'Mar to Nov 2025'],
+  [{ endDate: '2027-01-05' }, '2026-12-15', 'Before Jan 2027'],
 ] as [{ startDate?: string; endDate?: string }, string, string][])('seasonLabel(%j, today %s) is %s', (season, today, label) => {
   expect(seasonLabel(season, today)).toBe(label);
 });

@@ -109,6 +109,10 @@ export const SEASON_NEEDS_DATE = 'A Season needs a start date';
 export const ATHLETE_NOT_HELD = 'This Athlete is not on this Phone';
 /** The reasons starting a Season is refused, each a sentence the form shows as it is. */
 export const SEASON_REFUSALS: readonly string[] = [SEASON_REFUSED, SEASON_NEEDS_DATE, ATHLETE_NOT_HELD];
+/** What editing a Season says when it is the first Season, or was removed. */
+export const SEASON_NOT_STARTED = 'Only a started Season can be edited';
+/** The reasons editing a Season is refused, each a sentence the form shows as it is. */
+export const SEASON_EDIT_REFUSALS: readonly string[] = [SEASON_EDIT_REFUSED, SEASON_NEEDS_DATE, SEASON_NOT_STARTED];
 export interface LiveGame extends Counts {
   id: string;
   sport: GameRow['sport'];
@@ -321,10 +325,10 @@ const lacking = <T>(rows: T[], held: (T | undefined)[]): T[] => rows.filter((_, 
 const later = (row: { updated_at: string }, held?: { updated_at: string }) =>
   !held || Date.parse(row.updated_at) > Date.parse(held.updated_at);
 
-/** The started Season a date falls in: the sport's Season with the latest start date on or before it; undefined is the first Season, which has no row (ADR 0011). Two Seasons on one start date (two Phones offline) both stand, and the one made later takes the Games. */
 // the order a sport's started Seasons sort in, oldest first: by start date, then the row made earlier, then id
 const bySeasonOrder = (a: SeasonRow, b: SeasonRow) => a.start_date.localeCompare(b.start_date) || a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id);
 
+/** The started Season a date falls in: the sport's Season with the latest start date on or before it; undefined is the first Season, which has no row (ADR 0011). Two Seasons on one start date (two Phones offline) both stand, and the one made later takes the Games. */
 const seasonOn = (seasons: SeasonRow[], sport: GameRow['sport'], date: string): SeasonRow | undefined =>
   seasons
     .filter((s) => s.sport === sport && s.start_date <= date)
@@ -850,23 +854,26 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
         if (!(await store.athletes.get(athleteId))) throw new Error(ATHLETE_NOT_HELD);
         const taken = (await seasonsOf(athleteId)).some((s) => s.sport === sport && s.start_date === startDate);
         if (taken) throw new Error(SEASON_REFUSED);
-        await store.seasons.add({ id, athlete_id: athleteId, sport, start_date: startDate, jersey_number: jerseyNumber.trim() || null, created_at: ts, updated_at: ts });
+        // removed is written too, so a later removal or edit from another Phone is compared with this row on the server (ADR 0001)
+        await store.seasons.add({ id, athlete_id: athleteId, sport, start_date: startDate, jersey_number: jerseyNumber.trim() || null, removed: false, created_at: ts, updated_at: ts });
         await queue('seasons', id);
       });
       return id;
     },
 
-    /** Edits a started Season's start date and number; its sport stays. Any Phone holding the Athlete may edit one. Refused, with no row written, for a date another Season of the sport already starts on (ADR 0011). */
+    /** Edits a started Season's start date and number; its sport stays. Any Phone holding the Athlete may edit one. Refused, with no row written, for a date another Season of the sport already starts on (ADR 0011); an edit later than a removal brings the Season back, as the latest edit wins (ADR 0001). */
     async editSeason({ id, startDate, jerseyNumber }: { id: string; startDate: string; jerseyNumber: string }): Promise<void> {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate)) throw new Error('A Season needs a start date');
+      // the pattern alone lets 2026-02-31 through, so the day must be a real one too
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !isRealDay(startDate)) throw new Error(SEASON_NEEDS_DATE);
       // the check and the update share one transaction, as startSeason's do
       await write([store.seasons], async () => {
         const season = await store.seasons.get(id);
-        if (!season || season.removed) throw new Error('Only a started Season can be edited');
+        if (!season || season.removed) throw new Error(SEASON_NOT_STARTED);
         // its own date is no clash: only another Season of the sport on the same date refuses the edit
         const taken = (await seasonsOf(season.athlete_id)).some((s) => s.id !== id && s.sport === season.sport && s.start_date === startDate);
         if (taken) throw new Error(SEASON_EDIT_REFUSED);
-        await store.seasons.update(id, { start_date: startDate, jersey_number: jerseyNumber.trim() || null, updated_at: now() });
+        // removed is written as false: this edit is the Season's latest word, so it brings back a removal it is later than
+        await store.seasons.update(id, { start_date: startDate, jersey_number: jerseyNumber.trim() || null, removed: false, updated_at: now() });
         await queue('seasons', id);
       });
     },

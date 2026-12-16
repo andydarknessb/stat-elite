@@ -930,6 +930,15 @@ form h2 {
   color: var(--accent-text);
 }
 
+/* Edit Athlete's Seasons list: no bullets or indent, the rows apart, and the confirm card under it apart from the last row. */
+.season-list {
+  display: grid;
+  gap: 12px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
 /* An Athlete's Season row on Edit Athlete: its label and number, then Edit and Remove, wrapping at a phone's width. */
 .season-row {
   display: flex;

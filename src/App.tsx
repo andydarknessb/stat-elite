@@ -5,7 +5,7 @@ import {
   movesFrom,
   zoneOf,
   SCORE_MAX,
-  SEASON_EDIT_REFUSED,
+  SEASON_EDIT_REFUSALS,
   SEASON_REFUSALS,
   SIGN_OUT_REFUSED,
   type AppCore,
@@ -651,7 +651,8 @@ function SeasonFields({ athleteId, season, setup, onDone, onCancel }: { athleteI
       const id = season.id;
       run((core) => core.editSeason({ id, startDate, jerseyNumber: number }), {
         block: true,
-        message: SEASON_EDIT_REFUSED,
+        // the same rule as the start path: App Core's sentence when it names the refusal, else the seam's default
+        onRefused: (error) => setRefusal(error instanceof Error && SEASON_EDIT_REFUSALS.includes(error.message) ? error.message : undefined),
         onDone: () => onDone(),
       });
       return;
@@ -704,17 +705,18 @@ function SeasonFields({ athleteId, season, setup, onDone, onCancel }: { athleteI
   );
 }
 
-/** Edit Athlete's Seasons: each sport's started Seasons newest first, then its first Season. A started one is edited (through onEdit) or removed; the first has neither. */
+/** Edit Athlete's Seasons: each sport's started Seasons newest first, then its first Season. A started one is edited (through onEdit) or removed after its confirm card; the first has neither. */
 function SeasonsList({ athleteId, onEdit }: { athleteId: string; onEdit: (season: SeasonEntry) => void }) {
   const seasons = useLive((live) => live.seasons(athleteId), [athleteId]);
-  // not block: a live tap, so a Remove that lands leaves the next one free to run
-  const { run, alert } = useCommand();
+  // nothing is removed until the confirm card's button is tapped, as Members' Remove asks first (#205)
+  const [removing, setRemoving] = useState<{ id: string; name: string }>();
+  // not block: a Remove that lands must leave the next one free to run while this list stays mounted
+  const { run, alert, clear } = useCommand();
   if (!seasons?.length) return null;
   return (
     <section aria-label="Seasons">
       <h2>Seasons</h2>
-      {alert && <p role="alert">{alert}</p>}
-      <ul>
+      <ul className="season-list">
         {seasons.map((season) => {
           const name = `${SPORT_LABELS[season.sport]} ${season.label}`;
           const id = season.id;
@@ -727,7 +729,7 @@ function SeasonsList({ athleteId, onEdit }: { athleteId: string; onEdit: (season
                   <button type="button" aria-label={`Edit ${name}`} onClick={() => onEdit(season)}>
                     Edit
                   </button>
-                  <button type="button" aria-label={`Remove ${name}`} onClick={() => run((core) => core.removeSeason(id))}>
+                  <button type="button" aria-label={`Remove ${name}`} onClick={() => { clear(); setRemoving({ id, name }); }}>
                     Remove
                   </button>
                 </>
@@ -736,6 +738,19 @@ function SeasonsList({ athleteId, onEdit }: { athleteId: string; onEdit: (season
           );
         })}
       </ul>
+      {/* the confirm card sits where Members' does: under the list, with the refusal's alert under it */}
+      {removing && (
+        <section className="card">
+          <p>{`Remove ${removing.name}? Its Games go back into the Season before it.`}</p>
+          <button type="button" onClick={() => run((core) => core.removeSeason(removing.id), { onDone: () => setRemoving(undefined) })}>
+            Remove Season
+          </button>
+          <button type="button" onClick={() => { clear(); setRemoving(undefined); }}>
+            Cancel
+          </button>
+        </section>
+      )}
+      {alert && <p role="alert">{alert}</p>}
     </section>
   );
 }
