@@ -1,0 +1,88 @@
+import { expect, test, type Page } from '@playwright/test';
+import { addFirstAthlete, recordBasketballGame, recordSoftballGame } from './recorder';
+
+// a local calendar day as YYYY-MM-DD, `back` days before today: a Game dated on a Season's start date belongs to that Season, so the earlier Game is dated yesterday
+const day = (back = 0) => {
+  const d = new Date();
+  d.setDate(d.getDate() - back);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+/** From Home: Edit, then a new Season with the given sport and number, saved. */
+async function startSeason(page: Page, { sport = 'basketball', number }: { sport?: string; number: string }) {
+  await page.getByRole('button', { name: 'Edit' }).click();
+  await page.getByRole('button', { name: 'Start a new Season' }).click();
+  await page.getByLabel('Sport').selectOption(sport);
+  await page.getByLabel('Number').fill(number);
+  await page.getByRole('button', { name: 'Save' }).click();
+}
+
+test('starting a Season starts Home\'s season card from zero and shows its number, and both hold after a reload', async ({ page }) => {
+  await addFirstAthlete(page, { name: 'Casey', number: '12' });
+  await recordBasketballGame(page, day(1));
+
+  const season = page.getByRole('region', { name: 'Season' });
+  await expect(season).toContainText('1 Game');
+  await expect(page.getByText('#12', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Edit' }).click();
+  await page.getByRole('button', { name: 'Start a new Season' }).click();
+  await expect(page.getByRole('heading', { name: 'Start a new Season' })).toBeVisible();
+  await expect(page.getByLabel('Start date')).toHaveValue(day());
+  await expect(page.getByLabel('Number')).toHaveValue('12');
+  await page.getByLabel('Sport').selectOption('basketball');
+  await page.getByLabel('Number').fill('7');
+  await page.getByRole('button', { name: 'Save' }).click();
+
+  await expect(season).toContainText('0 Games');
+  await expect(page.getByText('#7', { exact: true })).toBeVisible();
+  // the Game dated before the Season stays in Recent Games, under its Opponent
+  await expect(page.getByRole('region', { name: 'Recent Games' })).toContainText('Opponent');
+
+  await page.reload();
+  await expect(season).toContainText('0 Games');
+  await expect(page.getByText('#7', { exact: true })).toBeVisible();
+});
+
+test('an Athlete with no Game and a started Season shows the season card with zeros', async ({ page }) => {
+  await addFirstAthlete(page, { number: '12' });
+  await expect(page.getByRole('region', { name: 'Season' })).toHaveCount(0);
+
+  await startSeason(page, { number: '7' });
+  const season = page.getByRole('region', { name: 'Season' });
+  await expect(season).toBeVisible();
+  await expect(season).toContainText('0 Games');
+  await expect(page.getByText('#7', { exact: true })).toBeVisible();
+});
+
+test('the number beside the Athlete follows the sport the season card shows', async ({ page }) => {
+  await addFirstAthlete(page, { number: '12' });
+  await recordBasketballGame(page, day(1));
+  await recordSoftballGame(page, 'Casey', day(1));
+  await startSeason(page, { number: '7' });
+
+  const season = page.getByRole('region', { name: 'Season' });
+  await expect(page.getByText('#7', { exact: true })).toBeVisible();
+
+  await season.getByRole('button', { name: 'Softball' }).click();
+  await expect(page.getByText('#12', { exact: true })).toBeVisible();
+  await expect(page.getByText('#7', { exact: true })).toHaveCount(0);
+
+  await season.getByRole('button', { name: 'Basketball' }).click();
+  await expect(page.getByText('#7', { exact: true })).toBeVisible();
+});
+
+test('a second Season in the same sport on the same start date is refused, and Cancel returns to Edit Athlete', async ({ page }) => {
+  await addFirstAthlete(page, { number: '12' });
+  await startSeason(page, { number: '7' });
+  await expect(page.getByText('#7', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Edit' }).click();
+  await page.getByRole('button', { name: 'Start a new Season' }).click();
+  await expect(page.getByLabel('Number')).toHaveValue('7');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByRole('alert')).toHaveText('Could not start the Season. This sport already has one starting on that date.');
+
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByRole('heading', { name: 'Edit Athlete' })).toBeVisible();
+});
