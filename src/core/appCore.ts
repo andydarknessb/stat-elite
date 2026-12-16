@@ -1159,18 +1159,20 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
       return practiceFocusOf(games);
     },
 
-    /** Game Complete's share card: the Athlete's name and photo, the Opponent, the Final Score, the line, the jersey number or initials and the Shots; undefined while the Game is in progress. The photo only leaves the phone inside the image. */
+    /** Game Complete's share card: the Athlete's name and photo, the Opponent, the Final Score, the line, the mark (the number of the Game's Season, or the initials when that number is blank, ADR 0011) and the Shots; undefined while the Game is in progress. The photo only leaves the phone inside the image. */
     async gameCard(gameId: string) {
       const game = await store.games.get(gameId);
       const summary = game && (await finishedGame(game, localDate(clock())))?.row;
       if (!game || !summary) return undefined;
       const photo = await store.athletePhotos.get(game.athlete_id);
       const athlete = await store.athletes.get(game.athlete_id);
+      // the Season the summary put the Game in, so the card and the feed cannot disagree; with none it is the first Season
+      const season = summary.season ? await store.seasons.get(summary.season) : undefined;
       const line = gameLineText(summary);
       return {
         athlete: summary.athleteName,
         photo: photoOf(photo),
-        mark: athlete?.jersey_number || initials(summary.athleteName),
+        mark: (season ? season.jersey_number : athlete?.jersey_number) || initials(summary.athleteName),
         opponent: summary.opponent,
         final: summary.final,
         // the line's labels carry no digits, so a line with no 1 to 9 is all zeros and the card leaves it off

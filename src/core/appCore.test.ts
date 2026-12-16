@@ -4806,6 +4806,34 @@ test("a Member's Season goes up before it leaves, and Leave drops the Athlete's 
   expect(await inspect.seasons.toArray()).toEqual(expect.arrayContaining([expect.objectContaining({ sport: 'softball', jersey_number: '3' })]));
 });
 
+test("a Game's share card carries the number of the Season it belongs to", async () => {
+  const { core } = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await core.addAthlete({ name: 'Casey Jones', jerseyNumber: '12' });
+  const first = await scoredOn(core, athleteId, '2026-10-28');
+  await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-29', jerseyNumber: '7' });
+  const second = await scoredOn(core, athleteId, '2026-10-30');
+  expect((await core.gameCard(first))?.mark).toBe('12');
+  expect((await core.gameCard(second))?.mark).toBe('7');
+  // a Game dated on the start date is the new Season's, and a Backlogged Game dated before it is the first Season's
+  expect((await core.gameCard(await scoredOn(core, athleteId, '2026-10-29')))?.mark).toBe('7');
+  expect((await core.gameCard(await core.backlogGame(backlogEntry(athleteId, { gameDate: '2026-10-27' }))))?.mark).toBe('12');
+
+  // a basketball Season does not change softball
+  const softball = await core.startGame({ athleteId, opponentName: 'Rams', gameDate: '2026-10-30', sport: 'softball', periodFormat: 'innings' });
+  await core.endGame(softball, { teamScore: 2, opponentScore: 0 });
+  expect((await core.gameCard(softball))?.mark).toBe('12');
+});
+
+test("a Game in a Season whose number is blank is marked with the Athlete's initials", async () => {
+  const { core } = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await core.addAthlete({ name: 'Casey Jones', jerseyNumber: '12' });
+  const before = await scoredOn(core, athleteId, '2026-10-28');
+  await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-29', jerseyNumber: '' });
+  const during = await scoredOn(core, athleteId, '2026-10-30');
+  expect((await core.gameCard(during))?.mark).toBe('CJ');
+  expect((await core.gameCard(before))?.mark).toBe('12');
+});
+
 test('a Season for an Athlete the Phone does not hold is refused, and nothing is queued', async () => {
   const { core, inspect } = setup(new Date(2026, 9, 30, 12));
   await expect(core.startSeason({ athleteId: 'gone', sport: 'basketball', startDate: '2026-10-30', jerseyNumber: '7' })).rejects.toThrow('This Athlete is not on this Phone');

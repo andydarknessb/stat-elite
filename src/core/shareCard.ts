@@ -5,7 +5,7 @@ import type { ShotSpot } from './eventLog';
 export interface CardInput {
   athlete: string;
   photo?: Blob;
-  /** The jersey number, or the Athlete's initials when there is none: drawn large when there is no photo and no Shots. */
+  /** The number of the Game's Season, or the Athlete's initials when it is blank (ADR 0011): drawn large when there is no photo and no Shots. */
   mark: string;
   opponent: string;
   final: Scores;
