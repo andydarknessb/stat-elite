@@ -18,15 +18,16 @@ Revises `statelite_engineering_specification.md` after the 2026-10-30 design rev
 |---|---|---|
 | Sign in | StatElite's name and one line on what it does, install prompt, email with a note on how it is used, then the emailed code. "Getting your Athletes…" with Retry until the first download finishes | — |
 | First run | After sign-in, when the Account has no Athletes: "Add Athlete" form (name, number, optional photo), with "Signed in as" and Sign out | — |
-| Home | Athlete photo, Start Game, Add past Game, season line, recent Games. A Phone opens on the Athlete with the newest Game that isn't removed, or the first Athlete added when none has one, and keeps that until someone switches. Tapping the photo switches Athlete when the account has more than one | MyKidDid dashboard |
+| Home | Athlete photo, Start Game, Add past Game, season line, recent Games. The season line is the current Season's in the chosen sport, zeros and "0 Games" for a started Season with no finished Game, and the number beside the Athlete is that sport's (spec #307). Recent Games are the newest three across every sport and Season. A Phone opens on the Athlete with the newest Game that isn't removed, or the first Athlete added when none has one, and keeps that until someone switches. Tapping the photo switches Athlete when the account has more than one | MyKidDid dashboard |
 | Game setup | Sport, Opponent, date, period format and, for basketball, Three-pointers (on by default), all prefilled from the last Game so starting is one tap | — |
 | Live game, basketball | Shift timer and Sub In/Out toggle on top, Team–Opponent strip, half court for Shots, Free Throw row, 2-column stat tiles with live counts | Stattie (shift bar), Buckets (tiles, Free Throw row) |
 | Live game, softball/baseball | Team–Opponent strip, optional Pitch buttons, Outcome grid, RBI chips, diamond for the Athlete only | spec's Plate Appearance flow |
-| Games | Feed grouped Today / Yesterday / This Week; each row shows Opponent, Final Score, the Athlete's line, Plus/Minus on basketball rows, "—" on a Backlogged Game. Tapping a row opens its summary, where its Recorder can remove it (ADR 0008) | Stattie Activity |
+| Games | Feed grouped Today / Yesterday / This Week; each row shows Opponent, Final Score, the Athlete's line, Plus/Minus on basketball rows, "—" on a Backlogged Game. Tapping a row opens its summary, where its Recorder can remove it (ADR 0008). With a sport chosen, a Season picker shows when that sport has more than one Season, current Season first, and filters the tiles and the rows; "All" lists every Game of every Season | Stattie Activity |
 | Game Complete | Share card and ready-to-paste text. Undo End Game reopens the Game until Done | MyKidDid |
 | Add past Game | Sport, Opponent, date, Final Score and Totals. Save opens the Backlogged Game's summary, where its Recorder can edit or remove it (ADR 0005, ADR 0006) | — |
 | Insights | Practice Focus cards; layout designed at the start of M4 alongside the rules | — |
-| Athlete sharing | Invite co-parent (link through the share sheet, labelled with the Athlete's name), Members list, Remove Member (Owner only), Leave (Members). Remove and Leave ask first, and a removed Member's phone says so once. The invitee sees the Athlete's name once joined; an old link says it has been used, and a connection failure offers Retry. Members also edit the Athlete's name and number, from Home's Edit | — |
+| Athlete sharing | Invite co-parent (link through the share sheet, labelled with the Athlete's name), Members list, Remove Member (Owner only), Leave (Members). Remove and Leave ask first, a removed Member's phone says so once, and an Owner's phone is told once when a Member is gone. The invitee sees the Athlete's name once joined; an old link says it has been used, and a connection failure offers Retry. Members also edit the Athlete's name and number and its Seasons, from Home's Edit | — |
+| Edit Athlete | Name, number and photo, then the Athlete's Seasons, each labelled from its dates ("Nov 2026 to now", "Mar to Nov 2026", "Before Mar 2026") with its number. "Start a new Season" asks sport, start date (today by default) and number (prefilled with that sport's last number), and refuses a second Season in the same sport on the same start date. A started Season's date and number can be edited and the Season removed; its Games fall back into the Season before it. A Game belongs to the Season its date falls in (ADR 0011), and its share card carries that Season's number. Under the number field, when the Athlete has a number, a hint points a parent with a new number to "Start a new Season" | — |
 
 Navigation: bottom tabs Home · Games · Insights. Settings sits behind the gear on Home.
 
@@ -37,8 +38,8 @@ Interaction rules:
 - **Undo:** a 3-second toast ("Missed 3PT · Undo") plus a persistent "Undo (last Event)" button that keeps stepping back. Each Undo adds a Retraction. On Game Complete, until Done, Undo End Game retracts it and reopens the Game. Past Done, the only fix is Remove, then re-entering it as a Backlogged Game.
 - **Score strip:** the Recorder updates it from the scoreboard. The Athlete's own points add to it automatically. Sub In, Sub Out and End Game record a Score Snapshot, and End Game requires one in every sport. Scores are whole numbers from 0 to 999.
 - **Pitches (optional):** Ball · Called strike · Swinging strike · Foul. The count shows only when they're used.
-- **Softball/baseball Outcomes:** 1B, 2B, 3B, HR · Walk, Hit by pitch, Error, Fielder's choice · Strikeout, Ground out, Fly out, Line out · Sac fly, Sac bunt. Then the RBI chips 0–4. Once the Athlete is on base, tap 2nd, 3rd, Scored, Out, or Stole. A new Period takes the Athlete off base.
-- **Button Size:** Compact, Standard, Bleacher. Bleacher splits the basketball live screen into two swipe pages (Shots | Other stats).
+- **Softball/baseball Outcomes:** 1B, 2B, 3B, HR · Walk, Hit by pitch, Error, Fielder's choice · Strikeout, Ground out, Fly out, Line out · Sac fly, Sac bunt. Then the RBI chips 0–4. Once the Athlete is on base, tap 2nd, 3rd, Scored, Out, or Stole. A new Period takes the Athlete off base. While the RBI chips or the base moves are up, the batting line is hidden.
+- **Button Size:** Compact, Standard, Bleacher. Bleacher splits the basketball live screen into two swipe pages (Shots | Other stats). A sideways swipe that starts elsewhere on the live screen turns the page too, except on the open Shifts list and the End Game form.
 - **Field mode:** forces the light theme, for bright sun. A sun button in the live screen's period row and a Field mode button in Settings under Button Size switch it. It stays on until turned off and is never uploaded.
 - **Theme:** dark on every phone until Field mode is on. Color only carries meaning: green for make, red for miss, neutral for counting tiles. StatElite uses its own palette.
 
@@ -56,7 +57,7 @@ Interaction rules:
 - Undo through Retraction Events.
 - Button Size setting and theme tokens.
 - Supabase schema and row-level security (`supabase/migrations/`).
-- Outbox uploads after each tap when online, on launch, on reconnect and on returning to the app, plus an "N not synced" badge (ADR 0001). A Refused Row holds the rows behind it, and Home says so until it uploads.
+- Outbox uploads after each tap when online, on launch, on reconnect and on returning to the app, plus a sync badge that reads "All synced" at zero and "N not synced · saved on this phone" once rows have waited a second, and "All synced" again at once (ADR 0001). A Refused Row holds the rows behind it, and Home says so until it uploads.
 - Download at sign-in brings back the account's Athletes, Games and Events on a new phone.
 - Athlete and Game edits sync as latest edit wins; Events stay insert-only (ADR 0001).
 - Sign in with an emailed code (ADR 0007), Sign out, and Delete account.
@@ -65,7 +66,7 @@ Interaction rules:
 **M2: basketball**
 - Game setup, prefilled from the last Game.
 - Live screen, Shot entry, Free Throws, stat tiles.
-- Periods: halves, quarters or eight periods, plus overtime; softball and baseball count innings, labelled "Inn N". All advance by "Next period".
+- Periods: halves, quarters or eight periods, plus overtime; softball and baseball count innings, labelled "Inn N". Basketball advances by "Next period"; softball and baseball advance by "Next inning".
 - Sub In/Out, score strip, Plus/Minus, Playing Share. An open Shift survives an app restart: a Sub In with no Sub Out means the Athlete is on court.
 - Bleacher two-page layout, Home, Games feed.
 
@@ -94,7 +95,7 @@ A PR from `integration` into `main`, which a human merges once `supabase migrati
 
 ## Cut from v1
 
-Streak evaluator · video highlights and training log · live viewing · background sync (iOS doesn't support it) · photo sync · cross-device conflict resolution · AI-generated insights · passwords and social sign-in · changing an Account's email · parent profile fields · deleting one Athlete · moving a Game in progress to another Phone · Season date boundaries · a captcha on sign-up.
+Streak evaluator · video highlights and training log · live viewing · background sync (iOS doesn't support it) · photo sync · cross-device conflict resolution · AI-generated insights · passwords and social sign-in · changing an Account's email · parent profile fields · deleting one Athlete · moving a Game in progress to another Phone · naming a Season · a total across every Season · moving one Game to another Season by hand · editing a Season's sport · a Season's end date · a captcha on sign-up.
 
 ## Stack
 

@@ -1,11 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react';
 import {
   BUTTON_SIZES,
-  HALF_COURT,
   arcPreset,
   movesFrom,
   zoneOf,
   SCORE_MAX,
+  SEASON_EDIT_REFUSALS,
+  SEASON_REFUSALS,
   SIGN_OUT_REFUSED,
   type AppCore,
   type BacklogEntry,
@@ -19,10 +20,14 @@ import {
   type LiveGame,
   type DeletionSummary,
   type Member,
+  type PickedSeason,
   type Scores,
   type Season,
+  type SeasonEntry,
+  type SeasonSetup,
   type TileEventType,
 } from './core/appCore';
+import { HALF_COURT, THREE_POINT_LINE } from './core/court';
 import { backlogProblem, countFields, notWhole, textOf, totalsOf, type CountField } from './core/totals';
 import { shrinkPhoto } from './photo';
 import {
@@ -38,11 +43,13 @@ import {
   OUTCOME_LABELS,
   outcomeLabel,
   PITCH_LABELS,
+  periodStartLabel,
   rateText,
   resultOf,
   shotLabel,
   shotTallyText,
   signed,
+  syncText,
   TILE_LABELS,
   undoLabel,
   zoneLabel,
@@ -102,6 +109,7 @@ function Screens() {
   return (
     <>
       <RemovedAthletes />
+      <GoneMembers />
       <NotSynced />
       {!home.athlete ? (
         <FirstRun />
@@ -237,19 +245,31 @@ function InviteCoParent({ athleteId, name }: { athleteId: string; name: string }
 function Members({ athleteId, name }: { athleteId: string; name: string }) {
   const canInvite = useLive((live) => live.canInvite(athleteId), [athleteId], { optional: true });
   const owner = useLive((live) => live.isOwner(athleteId), [athleteId], { optional: true });
+  // a boolean, not the read: the first read and each re-emission must not re-run the load, and a sign-in again ends session-ended (#294)
+  const sessionEnded = useLive((live) => live.phoneAccount(), [], { optional: true })?.state === 'session-ended';
   const [members, setMembers] = useState<Member[]>();
   // nothing leaves or is removed until the confirm card's button is tapped (#205)
   const [leaving, setLeaving] = useState(false);
   const [removing, setRemoving] = useState<Member>();
   const { run, alert, clear } = useCommand();
+  // the load has its own alert, so its Retry leaves a failed Leave or Remove message alone (#278)
+  const loads = useCommand();
+  const online = useOnline();
   const load = () =>
-    run((core) => core.members(athleteId), {
+    loads.run((core) => core.members(athleteId), {
       onDone: setMembers,
+      // a refused load clears the list, so no stale Member or Remove stands beside the alert (#297)
+      onRefused: () => setMembers(undefined),
       message: 'Could not load the Members. Check the connection and try again.',
     });
+  // the load waits for the connection: offline, the list shows its line instead, and reconnecting loads it (#278)
   useEffect(() => {
-    if (canInvite) load();
-  }, [athleteId, canInvite]);
+    if (canInvite && online) load();
+  }, [athleteId, canInvite, online, sessionEnded]);
+  // the load's alert goes as the Phone goes offline, so the reconnect's first render cannot show a stale one (#290)
+  useEffect(() => {
+    if (!online) loads.clear();
+  }, [online]);
   if (owner === undefined) return null;
   if (!owner) {
     return (
@@ -279,18 +299,33 @@ function Members({ athleteId, name }: { athleteId: string; name: string }) {
       },
       message: 'Could not remove. Check the connection and try again.',
     });
+  // offline, the confirm card and a failed Remove's message stay up; only the list waits for the connection (#290)
   return (
     <section>
       <h2>Members</h2>
-      {members?.length === 0 && <p>No Members yet.</p>}
-      <ul>
-        {members?.map((member) => (
-          <li key={member.member_id}>
-            {member.label}{' '}
-            <button onClick={() => { clear(); setRemoving(member); }}>Remove</button>
-          </li>
-        ))}
-      </ul>
+      {online ? (
+        <>
+          {loads.alert && (
+            <>
+              <p role="alert">{loads.alert}</p>
+              <button className="primary" onClick={() => { loads.clear(); load(); }}>
+                Retry
+              </button>
+            </>
+          )}
+          {members?.length === 0 && <p>No Members yet.</p>}
+          <ul>
+            {members?.map((member) => (
+              <li key={member.member_id}>
+                {member.label}{' '}
+                <button onClick={() => { clear(); setRemoving(member); }}>Remove</button>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <p>Members show when this phone is back online.</p>
+      )}
       {removing && (
         <section className="card">
           <p>{`Remove ${removing.label}? They lose ${name} at their next sync, and anything they haven't synced is lost.`}</p>
@@ -323,11 +358,48 @@ function RemovedAthletes() {
   );
 }
 
-/** The "N not synced" badge: the rows that still live only on the phone. */
+/** A line per Member an Owner's phone saw leave an Athlete, until its OK clears it: beside RemovedAthletes at the root (ADR 0004). */
+function GoneMembers() {
+  const gone = useLive((live) => live.goneMembers(), []);
+  const { run, alert } = useCommand();
+  if (!gone?.length) return null;
+  return (
+    <>
+      {gone.map(({ athleteId, memberId, label, athleteName }) => (
+        <section key={`${athleteId} ${memberId}`}>
+          <p role="alert">{`${label} is no longer a Member of ${athleteName}.`}</p>
+          <button className="primary" onClick={() => run((core) => core.clearGoneMember(athleteId, memberId))}>
+            OK
+          </button>
+        </section>
+      ))}
+      {alert && <p role="alert">{alert}</p>}
+    </>
+  );
+}
+
+/** The sync badge: "All synced", or the rows that still live only on the phone once they have waited a second (#278). */
 function NotSynced() {
   const sync = useLive((live) => live.sync(), [], { optional: true });
   if (!sync) return null;
-  return <p className="sync">{sync.notSynced} not synced</p>;
+  return <SyncCount count={sync.notSynced} />;
+}
+
+/** The count: at once when the first read finds rows waiting, else once they have waited a second (#278, #290). */
+function SyncCount({ count }: { count: number }) {
+  const waiting = count > 0;
+  // an Outbox that empties after each tap online never shows a count: rows must have waited a second, and a clear shows at once.
+  // Rows already waiting on the first read were written before this screen, so they are not a blip and show at once.
+  const [waited, setWaited] = useState(waiting);
+  useEffect(() => {
+    if (!waiting) {
+      setWaited(false);
+      return;
+    }
+    const timer = setTimeout(() => setWaited(true), 1000);
+    return () => clearTimeout(timer);
+  }, [waiting]);
+  return <p className="sync">{syncText(waited ? count : 0)}</p>;
 }
 
 /** The first screen on a phone with no Account and no live Game (ADR 0007): what the app is, the install card, then the sign-in form. */
@@ -460,10 +532,10 @@ function FirstRun() {
     <>
       <AthleteForm />
       {phone && phone.state !== 'signed-out' && (
-        <>
+        <div className="signed-in">
           <p>Signed in as {phone.email}</p>
           <button onClick={() => setSigningOut(true)}>Sign out</button>
-        </>
+        </div>
       )}
       <InstallPrompt />
     </>
@@ -477,6 +549,8 @@ function AthleteForm({ athlete, onDone }: { athlete?: AthleteFields; onDone?: ()
   const [name, setName] = useState(athlete?.name ?? '');
   const [number, setNumber] = useState(athlete?.jerseyNumber ?? '');
   const [photo, setPhoto] = useState<File>();
+  // the Season form open over this one: 'new' for a new Season, or the started Season being edited
+  const [seasonForm, setSeasonForm] = useState<'new' | SeasonEntry>();
   const { run, alert } = useCommand();
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -491,6 +565,19 @@ function AthleteForm({ athlete, onDone }: { athlete?: AthleteFields; onDone?: ()
       { block: true, onDone: () => onDone?.() },
     );
   };
+  // ahead of the form: Cancel on the Season form returns here with the typed name and number still in this component's state
+  if (seasonForm && athlete) {
+    const editing = seasonForm === 'new' ? undefined : seasonForm;
+    // a new Season's Save returns to Home; an edit's Save returns here, as Cancel does, so the Seasons list shows the change
+    return (
+      <SeasonForm
+        athleteId={athlete.id}
+        season={editing}
+        onDone={() => (editing ? setSeasonForm(undefined) : onDone?.())}
+        onCancel={() => setSeasonForm(undefined)}
+      />
+    );
+  }
   return (
     <main>
       <h1>{athlete ? 'Edit Athlete' : 'Add Athlete'}</h1>
@@ -503,10 +590,33 @@ function AthleteForm({ athlete, onDone }: { athlete?: AthleteFields; onDone?: ()
           Number
           <input value={number} onChange={(e) => setNumber(e.target.value)} inputMode="numeric" autoComplete="off" />
         </label>
+        {/* the saved number, not the one typed: a new number takes effect with a new Season */}
+        {athlete?.jerseyNumber && <p className="quiet">{`New number this season? Start a new Season below and old Games keep #${athlete.jerseyNumber}`}</p>}
         <label>
           Photo (optional)
           <input type="file" accept="image/*" onChange={(e) => setPhoto(e.target.files?.[0])} />
         </label>
+        {athlete && (
+          <>
+            {/* the Photo field unmounts with this form, so a photo still in state would save without showing: opening a Season form clears it */}
+            <SeasonsList
+              athleteId={athlete.id}
+              onEdit={(season) => {
+                setPhoto(undefined);
+                setSeasonForm(season);
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                setPhoto(undefined);
+                setSeasonForm('new');
+              }}
+            >
+              Start a new Season
+            </button>
+          </>
+        )}
         {/* above the buttons: a tap on the button scrolls it into view, and an alert below it can land off the bottom edge */}
         {alert && <p role="alert">{alert}</p>}
         <button className="primary">{athlete ? 'Save' : 'Add Athlete'}</button>
@@ -517,6 +627,146 @@ function AthleteForm({ athlete, onDone }: { athlete?: AthleteFields; onDone?: ()
         )}
       </form>
     </main>
+  );
+}
+
+/** Start a new Season (ADR 0011), or edit a started one when given: the Season form, reached from Edit Athlete. */
+function SeasonForm({ athleteId, season, onDone, onCancel }: { athleteId: string; season?: SeasonEntry; onDone: () => void; onCancel: () => void }) {
+  const setup = useLive((live) => live.seasonSetup(athleteId), [athleteId]);
+  if (!setup) return null;
+  return <SeasonFields athleteId={athleteId} season={season} setup={setup} onDone={onDone} onCancel={onCancel} />;
+}
+
+/** The fields hold what the user types from the first render on. Changing the Sport refills the number with that sport's last one. An edit shows the Season's own sport, date and number, and its Sport stays. */
+function SeasonFields({ athleteId, season, setup, onDone, onCancel }: { athleteId: string; season?: SeasonEntry; setup: SeasonSetup; onDone: () => void; onCancel: () => void }) {
+  const [sport, setSport] = useState<GameFormat['sport']>(season?.sport ?? 'basketball');
+  const [startDate, setStartDate] = useState(season?.startDate ?? setup.startDate);
+  const [number, setNumber] = useState(season ? (season.number ?? '') : setup.numbers.basketball);
+  const { run, alert } = useCommand();
+  const [refusal, setRefusal] = useState<string>();
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (startDate === '') return;
+    // a started Season always has an id; the first Season has no form to edit it in
+    if (season?.id) {
+      const id = season.id;
+      run((core) => core.editSeason({ id, startDate, jerseyNumber: number }), {
+        block: true,
+        // the same rule as the start path: App Core's sentence when it names the refusal, else the seam's default
+        onRefused: (error) => setRefusal(error instanceof Error && SEASON_EDIT_REFUSALS.includes(error.message) ? error.message : undefined),
+        onDone: () => onDone(),
+      });
+      return;
+    }
+    // a second tap before the Season is saved would start a second one: run's block refuses it
+    run((core) => core.startSeason({ athleteId, sport, startDate, jerseyNumber: number }), {
+      block: true,
+      // App Core's own sentence when it names the refusal; any other failure keeps the seam's default
+      onRefused: (error) => setRefusal(error instanceof Error && SEASON_REFUSALS.includes(error.message) ? error.message : undefined),
+      onDone: () => onDone(),
+    });
+  };
+  return (
+    <main>
+      <h1>{season ? 'Edit Season' : 'Start a new Season'}</h1>
+      <form onSubmit={submit}>
+        <label>
+          Sport
+          <select
+            value={sport}
+            disabled={season !== undefined}
+            onChange={(e) => {
+              const next = e.target.value as GameFormat['sport'];
+              setSport(next);
+              setNumber(setup.numbers[next]);
+            }}
+          >
+            <option value="basketball">Basketball</option>
+            <option value="softball">Softball</option>
+            <option value="baseball">Baseball</option>
+          </select>
+        </label>
+        <label>
+          Start date
+          <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} required />
+        </label>
+        <label>
+          Number
+          <input value={number} onChange={(e) => setNumber(e.target.value)} inputMode="numeric" autoComplete="off" />
+        </label>
+        {/* above the buttons, as AthleteForm places it: the alert sits directly above Save, where a Recorder reaching Save reads it */}
+        {/* refused for a reason App Core names, its sentence; otherwise the seam's default */}
+        {alert && <p role="alert">{refusal ?? alert}</p>}
+        <button className="primary">Save</button>
+        <button type="button" onClick={onCancel}>
+          Cancel
+        </button>
+      </form>
+    </main>
+  );
+}
+
+/** Edit Athlete's Seasons: each sport's started Seasons newest first, then its first Season. A started one is edited (through onEdit) or removed after its confirm card; the first has neither. */
+function SeasonsList({ athleteId, onEdit }: { athleteId: string; onEdit: (season: SeasonEntry) => void }) {
+  // optional: Edit Athlete renders without the list, so a refused read leaves the form up
+  const seasons = useLive((live) => live.seasons(athleteId), [athleteId], { optional: true });
+  // nothing is removed until the confirm card's button is tapped, as Members' Remove asks first (#205)
+  const [removing, setRemoving] = useState<{ id: string; name: string }>();
+  if (!seasons?.length) return null;
+  // the card shows only while its Season is still listed: another Phone may have removed it, and a card for a gone Season would only refuse
+  const open = removing && seasons.some((season) => season.id === removing.id) ? removing : undefined;
+  return (
+    <section aria-label="Seasons">
+      <h2>Seasons</h2>
+      <ul className="season-list">
+        {seasons.map((season) => {
+          const name = `${SPORT_LABELS[season.sport]} ${season.label}`;
+          const id = season.id;
+          return (
+            <li key={id ?? `first-${season.sport}`} className="season-row">
+              <span>{name}</span>
+              <span>{season.number ? `#${season.number}` : 'No number'}</span>
+              {id && (
+                <>
+                  <button type="button" aria-label={`Edit ${name}`} onClick={() => onEdit(season)}>
+                    Edit
+                  </button>
+                  <button type="button" aria-label={`Remove ${name}`} onClick={() => setRemoving({ id, name })}>
+                    Remove
+                  </button>
+                </>
+              )}
+              {/* the card opens in its own row, so the row whose Remove was tapped is on screen with it */}
+              {open && open.id === id && (
+                <RemoveSeasonCard season={open} onDone={() => setRemoving(undefined)} onCancel={() => setRemoving(undefined)} />
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+/** The confirm card for one Season's Remove, opened in that Season's row as Members' Remove card asks first. Its own blocked command: a second tap before the card closes is refused, not run twice, and nothing carries over to another Season. */
+function RemoveSeasonCard({ season, onDone, onCancel }: { season: { id: string; name: string }; onDone: () => void; onCancel: () => void }) {
+  const { run, alert } = useCommand();
+  const card = useRef<HTMLElement>(null);
+  // once, when the card opens: focus scrolls a row that is partly off screen into view, and lands a keyboard or screen-reader user on the card
+  useEffect(() => {
+    card.current?.focus();
+  }, []);
+  return (
+    <section ref={card} tabIndex={-1} aria-label={`Remove ${season.name}?`} className="card">
+      <p>{`Remove ${season.name}? Its Games go back into the Season before it.`}</p>
+      <button type="button" onClick={() => run((core) => core.removeSeason(season.id), { block: true, onDone })}>
+        Remove Season
+      </button>
+      <button type="button" onClick={onCancel}>
+        Keep Season
+      </button>
+      {alert && <p role="alert">{alert}</p>}
+    </section>
   );
 }
 
@@ -642,6 +892,16 @@ function HomeScreen({ athlete, next }: { athlete: AthleteFields; next: Home['nex
   const [tab, setTab] = useState<Tab>('home');
   // the finished Game whose summary is open, from either tab
   const [summary, setSummary] = useState<string>();
+  // a change of Athlete closes the forms that belong to the Athlete they were opened over; an Edit past Game belongs to its own Game
+  const [shown, setShown] = useState(athlete.id);
+  if (athlete.id !== shown) {
+    setShown(athlete.id);
+    if (form === 'edit' || form === 'setup' || (form === 'backlog' && !summary)) setForm(undefined);
+  }
+  // the number beside the Athlete is the one of the sport the season card reports, or the Athlete's own when no card is on screen; nothing until this Athlete reports
+  const [report, setReport] = useState<{ athleteId: string; sport: Season['sport'] | null }>();
+  const reported = report?.athleteId === athlete.id ? report : undefined;
+  const number = !reported ? null : reported.sport ? athlete.numbers[reported.sport] : athlete.jerseyNumber;
   if (form === 'setup') {
     return <GameSetupForm athleteId={athlete.id} onCancel={() => setForm(undefined)} />;
   }
@@ -701,7 +961,7 @@ function HomeScreen({ athlete, next }: { athlete: AthleteFields; next: Home['nex
         <div className="athlete">
           <SwitchPhoto athlete={athlete} next={next} />
           <h1>{athlete.name}</h1>
-          {athlete.jerseyNumber && <p className="number">#{athlete.jerseyNumber}</p>}
+          {number && <p className="number">#{number}</p>}
           <div className="athlete-actions">
             <button className="icon-button" aria-label="Edit" onClick={() => setForm('edit')}>
               <Icon name="edit" />
@@ -715,7 +975,18 @@ function HomeScreen({ athlete, next }: { athlete: AthleteFields; next: Home['nex
           Start Game
         </button>
         <button onClick={() => setForm('backlog')}>Add past Game</button>
-        <SeasonAndRecent athleteId={athlete.id} onOpen={setSummary} />
+        {/* keyed by Athlete: a switch starts its feed empty, so the number waits for this Athlete's report and not the last one's */}
+        <SeasonAndRecent
+          // its own key: the Sharing section below is keyed by the Athlete too, and two siblings with one key leave the last Athlete's card on screen
+          key={`feed:${athlete.id}`}
+          athleteId={athlete.id}
+          onOpen={setSummary}
+          onShow={(shownSport) =>
+            shownSport === undefined
+              ? setReport(undefined)
+              : setReport((was) => (was?.athleteId === athlete.id && was.sport === shownSport ? was : { athleteId: athlete.id, sport: shownSport }))
+          }
+        />
         {/* keyed by Athlete: a switch remounts the link and the Members, so neither keeps the last Athlete's */}
         <section key={athlete.id} className="card sharing" aria-label="Sharing">
           <InviteCoParent athleteId={athlete.id} name={athlete.name} />
@@ -827,13 +1098,20 @@ function FeedRows({ games, onOpen }: { games: FeedGame[]; onOpen: (gameId: strin
 
 const SPORT_LABELS: Record<Season['sport'], string> = { basketball: 'Basketball', softball: 'Softball', baseball: 'Baseball' };
 
-/** Home's season card: a chip for each sport with finished Games, its headline numbers and its Games count. The chip choice is screen state. */
-function SeasonCard({ feed }: { feed: GameFeed }) {
+/** A Season's key in the Games tab's picker: its id, or 'first' for the first Season, which has no row (ADR 0011). */
+const keyOf = (s: PickedSeason) => s.id ?? 'first';
+
+/** Home's season card: a chip for each sport with a finished Game or a started Season, its headline numbers and its current Season's Games count. The chip choice is screen state, and onShow reports the sport shown. */
+function SeasonCard({ feed, onShow }: { feed: GameFeed; onShow: (sport: Season['sport']) => void }) {
   const [chosen, setChosen] = useState<Season['sport']>();
   const seasons = feed.seasons;
   const season = seasons.find((s) => s.sport === chosen) ?? seasons[0];
+  const showing = season?.sport;
+  useEffect(() => {
+    if (showing) onShow(showing);
+  }, [showing]);
   if (!season) return null;
-  const games = feed.games.filter((game) => game.sport === season.sport).length;
+  const games = feed.games.filter((game) => game.sport === season.sport && game.season === season.id).length;
   const stats: [string, string][] =
     season.sport === 'basketball'
       ? [
@@ -893,14 +1171,21 @@ function ResultRow({ game, onOpen }: { game: FeedGame; onOpen: (gameId: string) 
   );
 }
 
-/** Home's season card, then the Athlete's three most recent finished Games as result rows. */
-function SeasonAndRecent({ athleteId, onOpen }: { athleteId: string; onOpen: (gameId: string) => void }) {
+/** Home's season card, shown once the Athlete has a finished Game or a started Season, then its three most recent finished Games as result rows. */
+function SeasonAndRecent({ athleteId, onOpen, onShow }: { athleteId: string; onOpen: (gameId: string) => void; onShow: (sport: Season['sport'] | null | undefined) => void }) {
   const feed = useLive((live) => live.gameFeed(athleteId), [athleteId]);
+  const card = feed !== undefined && feed !== null && (feed.games.length > 0 || feed.seasons.some((s) => s.id));
+  // the card reports its own sport; once the feed has loaded with no card, null tells Home the Athlete's own number is the one beside it
+  useEffect(() => {
+    if (feed && !card) onShow(null);
+  }, [feed === undefined || feed === null, card]);
+  // leaving Home withdraws the report, so the number waits for the next one
+  useEffect(() => () => onShow(undefined), []);
   if (!feed) return null;
   return (
     <>
       {/* keyed by Athlete: a switch opens its own season on its first sport, not the one chosen for the last */}
-      <SeasonCard key={athleteId} feed={feed} />
+      {card && <SeasonCard key={athleteId} feed={feed} onShow={onShow} />}
       <section className="card" aria-label="Recent Games">
         <h2>Recent Games</h2>
         {feed.games.length === 0 && <p>No finished Games yet.</p>}
@@ -948,28 +1233,47 @@ function SeasonTiles({ season, games }: { season: Season; games: number }) {
   );
 }
 
-/** The Games tab: All, then a chip for each sport with finished Games. A sport's chip shows its season tiles above its Games and filters the feed to it. */
+/** The Games tab: All, then a chip for each sport with finished Games. A sport with more than one Season shows a Season picker under the chips, the current Season chosen on arrival (ADR 0011); the chosen Season's season tiles sit above its Games, which the feed filters to it. */
 function GamesTab({ athleteId, onOpen }: { athleteId: string; onOpen: (gameId: string) => void }) {
   const feed = useLive((live) => live.gameFeed(athleteId), [athleteId]);
   const [chosen, setChosen] = useState<Season['sport']>();
+  const [chosenKey, setChosenKey] = useState<string>();
   if (!feed) return null;
   const seasons = feed.seasons;
   const season = seasons.find((s) => s.sport === chosen);
-  const games = season ? feed.games.filter((game) => game.sport === season.sport) : feed.games;
+  // the sport's Seasons the picker shows; the one chosen is the current Season, which comes first, unless another was picked
+  const picks = chosen ? feed.picker.filter((s) => s.sport === chosen) : [];
+  const picked: PickedSeason | undefined = picks.find((s) => keyOf(s) === chosenKey) ?? picks[0];
+  // the picker is empty only with no Game and no Season, when seasons is the fallback zero basketball entry: that sport then shows its whole season, which is no Game
+  const games = season ? feed.games.filter((game) => game.sport === season.sport && (!picked || game.season === picked.id)) : feed.games;
+  // a sport or All starts over on that sport's current Season
+  const choose = (sport?: Season['sport']) => {
+    setChosen(sport);
+    setChosenKey(undefined);
+  };
   return (
     <main>
       <h1>Games</h1>
       <div className="chips">
-        <button className="chip" aria-pressed={!season} onClick={() => setChosen(undefined)}>
+        <button className="chip" aria-pressed={!season} onClick={() => choose()}>
           All
         </button>
         {seasons.map((s) => (
-          <button key={s.sport} className="chip" aria-pressed={s.sport === season?.sport} onClick={() => setChosen(s.sport)}>
+          <button key={s.sport} className="chip" aria-pressed={s.sport === season?.sport} onClick={() => choose(s.sport)}>
             {SPORT_LABELS[s.sport]}
           </button>
         ))}
       </div>
-      {season && <SeasonTiles season={season} games={games.length} />}
+      {picked && picks.length > 1 && (
+        <div className="chips" role="group" aria-label="Seasons">
+          {picks.map((s) => (
+            <button key={keyOf(s)} className="chip" aria-pressed={keyOf(s) === keyOf(picked)} onClick={() => setChosenKey(keyOf(s))}>
+              {s.label}
+            </button>
+          ))}
+        </div>
+      )}
+      {season && <SeasonTiles season={picked ?? season} games={games.length} />}
       <FeedRows games={games} onOpen={onOpen} />
     </main>
   );
@@ -1017,6 +1321,7 @@ function GameSummary({ gameId, onBack, onEdit, onRemoved }: { gameId: string; on
   }, [game]);
   if (!game) return null;
   const { letter, name } = resultOf(game.final);
+  const made = game.spots.filter((spot) => spot.made).length;
   return (
     <main>
       <button onClick={onBack}>Back</button>
@@ -1034,6 +1339,19 @@ function GameSummary({ gameId, onBack, onEdit, onRemoved }: { gameId: string; on
         <h1>{game.opponent}</h1>
         <p>{gameDateText(game.gameDate, new Date())}</p>
         <p>{gameLineText(game)}</p>
+        {game.spots.length > 0 && (
+          <HalfCourt label={`Half court: ${made} made, ${game.spots.length - made} missed`}>
+            {game.spots.map((spot, i) => (
+              <circle
+                key={i}
+                className={spot.made ? 'shot-dot make' : 'shot-dot miss'}
+                cx={toFt(spot.x, widthFt)}
+                cy={toFt(spot.y, lengthFt)}
+                r="1.5"
+              />
+            ))}
+          </HalfCourt>
+        )}
         {game.sport === 'basketball' && (
           <>
             <p>
@@ -1115,11 +1433,23 @@ function BacklogFields({
   // a second tap before the save lands would write a second Game: run's block refuses it
   const { run, alert, busy } = useCommand();
   const typed = (key: string) => text[key] ?? '';
-  const fields: CountField[] = [
+  const scores: CountField[] = [
     ['teamScore', `${athleteName} score`],
     ['opponentScore', 'Opponent score'],
-    ...countFields(sport),
   ];
+  const counts = countFields(sport);
+  const fields: CountField[] = [...scores, ...counts];
+  const field = ([key, label]: CountField) => (
+    <label key={key}>
+      {key === 'teamScore' ? <ScoreLabel name={athleteName}>score</ScoreLabel> : label}
+      <input
+        value={typed(key)}
+        onChange={(e) => setText((current) => ({ ...current, [key]: e.target.value }))}
+        inputMode="numeric"
+        autoComplete="off"
+      />
+    </label>
+  );
   // a count is a whole number or the form says which one is not: no coercion, no rounding
   const notWholeField = notWhole(fields, text);
   const ready = opponent.trim() !== '' && gameDate !== '' && typed('teamScore').trim() !== '' && typed('opponentScore').trim() !== '';
@@ -1151,22 +1481,15 @@ function BacklogFields({
           Date
           <input type="date" value={gameDate} max={setup.gameDate} onChange={(e) => setGameDate(e.target.value)} required />
         </label>
-        <div className="counts">
-          {fields.map(([key, label]) => (
-            <label key={key}>
-              {key === 'teamScore' ? <ScoreLabel name={athleteName}>score</ScoreLabel> : label}
-              <input
-                value={typed(key)}
-                onChange={(e) => setText((current) => ({ ...current, [key]: e.target.value }))}
-                inputMode="numeric"
-                autoComplete="off"
-              />
-            </label>
-          ))}
-        </div>
+        <h2>Final Score</h2>
+        <div className="counts">{scores.map(field)}</div>
+        <h2>Totals</h2>
+        <p className="quiet">Optional. A blank count is 0.</p>
+        <div className="counts">{counts.map(field)}</div>
         {/* above the buttons, as AthleteForm places it: the alert sits directly above Save, where a Recorder reaching Save reads it */}
         {problem && <p role="alert">{problem}</p>}
         {alert && <p role="alert">{alert}</p>}
+        {!ready && <p className="quiet">Opponent, Date and both scores are needed to save.</p>}
         <button className="primary" disabled={!draft || problem !== undefined || busy}>
           Save
         </button>
@@ -1280,7 +1603,7 @@ function DeleteAccount({ onCancel }: { onCancel: () => void }) {
           <li>Not yet synced: {summary.unsynced}</li>
         </ul>
       </section>
-      <button className="primary" disabled={busy} onClick={remove}>
+      <button disabled={busy} onClick={remove}>
         {ended ? 'Clear this phone' : 'Delete everything'}
       </button>
       <button disabled={busy} onClick={onCancel}>
@@ -1310,7 +1633,7 @@ function SignOut({ onCancel }: { onCancel: () => void }) {
           <li>Photos on this phone: {photos}</li>
         </ul>
       </section>
-      <button className="primary" disabled={busy} onClick={signOut}>
+      <button disabled={busy} onClick={signOut}>
         Sign out
       </button>
       <button disabled={busy} onClick={onCancel}>
@@ -1423,6 +1746,17 @@ function GameComplete({ gameId, onDone }: { gameId: string; onDone: () => void }
     );
     return () => controller.abort();
   }, [card]);
+  // the drawn card's preview: one object URL per image, revoked when the image goes
+  const [preview, setPreview] = useState<string>();
+  useEffect(() => {
+    if (!image) return;
+    const url = URL.createObjectURL(image);
+    setPreview(url);
+    return () => {
+      URL.revokeObjectURL(url);
+      setPreview(undefined);
+    };
+  }, [image]);
   // the Game was removed on another phone or tab: Game Complete goes Home (#164). liveGame does not read removed, so the summary's null is the signal
   useEffect(() => {
     if (game === null) onDone();
@@ -1458,39 +1792,55 @@ function GameComplete({ gameId, onDone }: { gameId: string; onDone: () => void }
     );
   };
   const { letter, name } = resultOf(game.final);
+  const won = letter === 'W';
   return (
     <>
       <section className="card" aria-label="Game Complete">
         <div className="result-head">
-          <svg
-            className="trophy"
-            viewBox="0 0 24 24"
-            width="28"
-            height="28"
-            aria-hidden="true"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0zM7 6H4v2a3 3 0 0 0 3 3M17 6h3v2a3 3 0 0 1-3 3" />
-          </svg>
+          {/* the trophy and the gold letter mark a win; a loss or a tie has the plain badge the result rows use */}
+          {won && (
+            <svg
+              className="trophy"
+              viewBox="0 0 24 24"
+              width="28"
+              height="28"
+              aria-hidden="true"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0zM7 6H4v2a3 3 0 0 0 3 3M17 6h3v2a3 3 0 0 1-3 3" />
+            </svg>
+          )}
           <h1>Final</h1>
         </div>
         <div className="result-head">
-          <span className="badge result-badge" role="img" aria-label={name}>
+          <span className={won ? 'badge result-badge' : 'badge'} role="img" aria-label={name}>
             {letter}
           </span>
           <p className="final">
-            <ScoreLabel name={game.athleteName}>
-              {game.final.team} – Opponent {game.final.opponent}
-            </ScoreLabel>
+            {/* each name gives way with "…"; the scores and the dash keep their width */}
+            <span className="score-label">
+              <span className="score-name">{game.athleteName}</span>{' '}
+              <span className="score-text">{game.final.team} –</span>{' '}
+              <span className="score-name">{game.opponent}</span>{' '}
+              <span className="score-text">{game.final.opponent}</span>
+            </span>
           </p>
         </div>
         <p>{gameLineText(game)}</p>
         {game.sport === 'basketball' && <p>Plus/Minus {signed(game.line.plusMinus)}</p>}
       </section>
+      {/* the space is held while the card draws; a card that cannot be drawn leaves none */}
+      {!drawFailed && (
+        <div className="share-preview">
+          {preview && (
+            <img src={preview} alt={`Share card: ${game.athleteName} vs ${game.opponent}, ${game.final.team}–${game.final.opponent}`} />
+          )}
+        </div>
+      )}
       <button className="primary" disabled={image === undefined} onClick={shareCard}>
         Share card
       </button>
@@ -1504,9 +1854,26 @@ function GameComplete({ gameId, onDone }: { gameId: string; onDone: () => void }
 }
 
 const toFt = (spot: number, feet: number) => (spot / 100) * feet;
-const { widthFt, lengthFt, basketFt, arcFt, cornerFt, cornerEndFt } = HALF_COURT;
-// the three-point line: the corner lines from the baseline, then the arc between them
-const THREE_POINT_LINE = `M ${cornerFt} 0 V ${cornerEndFt} A ${arcFt} ${arcFt} 0 0 0 ${widthFt - cornerFt} ${cornerEndFt} V 0`;
+const { widthFt, lengthFt, basketFt } = HALF_COURT;
+
+/** The half court drawn to scale: its lines, then the Spots a caller marks on it. Shot entry and the Summary both draw it (#276). */
+function HalfCourt({ label, children, ...props }: ComponentProps<'svg'> & { label: string }) {
+  return (
+    <svg
+      className="court"
+      viewBox={`0 0 ${widthFt} ${lengthFt}`}
+      style={{ aspectRatio: `${widthFt} / ${lengthFt}` }}
+      role="img"
+      aria-label={label}
+      {...props}
+    >
+      <rect x="0" y="0" width={widthFt} height={lengthFt} />
+      <path d={THREE_POINT_LINE} />
+      <circle cx={widthFt / 2} cy={basketFt} r="0.75" />
+      {children}
+    </svg>
+  );
+}
 
 /** A tap on the half court, and the value the arc presets it to, until MAKE or MISS records it. */
 type PendingShot = { x: number; y: number; value: 2 | 3 };
@@ -1576,22 +1943,9 @@ function ShotEntry({
     });
   return (
     <div className="shot-entry">
-      <svg
-        className="court"
-        ref={court}
-        viewBox={`0 0 ${widthFt} ${lengthFt}`}
-        style={{ aspectRatio: `${widthFt} / ${lengthFt}` }}
-        role="img"
-        aria-label={name}
-        tabIndex={0}
-        onClick={place}
-        onKeyDown={nudge}
-      >
-        <rect x="0" y="0" width={widthFt} height={lengthFt} />
-        <path d={THREE_POINT_LINE} />
-        <circle cx={widthFt / 2} cy={basketFt} r="0.75" />
+      <HalfCourt ref={court} label={name} tabIndex={0} onClick={place} onKeyDown={nudge}>
         {pending && <circle className="spot" cx={toFt(pending.x, widthFt)} cy={toFt(pending.y, lengthFt)} r="1.5" />}
-      </svg>
+      </HalfCourt>
       <div className="shot-controls" role="group" aria-label="Shot result">
         {threePointers ? (
           <button aria-pressed={value === 3} disabled={!pending} onClick={flip}>
@@ -1625,7 +1979,7 @@ function Diamond({ onBase }: { onBase: Base }) {
   );
 }
 
-/** Bleacher: two swipe pages, Shots then Other stats, under a switch that shows the page in view and scrolls to the other on tap (#247). */
+/** Bleacher: two swipe pages, Shots then Other stats, under a switch that shows the page in view and scrolls to the other on tap, and a sideways swipe that starts off the pages turns the page too (#247). */
 function BleacherPages({ shots, otherStats }: { shots: ReactNode; otherStats: ReactNode }) {
   const pages = useRef<HTMLDivElement>(null);
   const [inView, setInView] = useState<'Shots' | 'Other stats'>('Shots');
@@ -1638,6 +1992,29 @@ function BleacherPages({ shots, otherStats }: { shots: ReactNode; otherStats: Re
     const el = pages.current;
     if (el) el.scrollTo({ left: page === 'Other stats' ? el.clientWidth : 0, behavior: 'smooth' });
   };
+  // a sideways swipe that starts off the pages turns the page, so a thumb on the dock or the score strip works too
+  useEffect(() => {
+    // where a swipe started, copied out of the touch; .pages and the open Shifts list scroll sideways themselves, and the End Game form sits over the pages, so a touch there is left to the browser
+    let start: { x: number; y: number } | undefined;
+    const onTouchStart = (e: TouchEvent) => {
+      start = e.touches.length === 1 && !(e.target as Element).closest('.pages, .shift-list, form') ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : undefined;
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      if (!start) return;
+      const dx = e.changedTouches[0].clientX - start.x;
+      const dy = e.changedTouches[0].clientY - start.y;
+      start = undefined;
+      // 48px sideways and more than up or down; a tap or a short drag leaves the page where it is
+      if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy)) show(dx < 0 ? 'Other stats' : 'Shots');
+    };
+    const passive = { passive: true };
+    document.addEventListener('touchstart', onTouchStart, passive);
+    document.addEventListener('touchend', onTouchEnd, passive);
+    return () => {
+      document.removeEventListener('touchstart', onTouchStart);
+      document.removeEventListener('touchend', onTouchEnd);
+    };
+  }, []);
   return (
     <>
       <div className="sizes pages-switch">
@@ -1681,6 +2058,20 @@ function LiveGame({ gameId, onEnded, onDone }: { gameId: string; onEnded: (gameI
   useLayoutEffect(() => {
     if (ending) bringFormIntoView();
   }, [ending]);
+  // the dock's height, plus the gap above it, is what a control scrolls clear of: each control's scroll margin reads it (theme.css).
+  // A callback ref, so the observer follows the dock wherever it mounts: the Game loads after the first render, and a final Game unmounts the dock.
+  const dockObserver = useRef<ResizeObserver | undefined>(undefined);
+  const dock = useCallback((el: HTMLDivElement | null) => {
+    dockObserver.current?.disconnect();
+    if (!el) {
+      document.documentElement.style.removeProperty('--dock-clear');
+      return;
+    }
+    const fit = () => document.documentElement.style.setProperty('--dock-clear', `${el.offsetHeight + 8}px`);
+    dockObserver.current = new ResizeObserver(fit);
+    dockObserver.current.observe(el);
+    fit();
+  }, []);
   // the Outcome picked on softball or baseball, waiting for its RBI chip
   const [pending, setPending] = useState<Outcome>();
   // the Stole option: on while the next base move is a steal
@@ -1772,7 +2163,7 @@ function LiveGame({ gameId, onEnded, onDone }: { gameId: string; onEnded: (gameI
   const nextPeriod = () => {
     run((core) => core.nextPeriod(gameId), {
       onDone: () => {
-        setToast({ label: EVENT_LABELS.period_start });
+        setToast({ label: periodStartLabel(game.sport) });
         setPending(undefined);
       },
     });
@@ -1812,20 +2203,22 @@ function LiveGame({ gameId, onEnded, onDone }: { gameId: string; onEnded: (gameI
   // softball and baseball: one tap on an Outcome, then its RBI chip records the Plate Appearance
   const plateAppearance = (
     <section className="plate-appearance" aria-label="Plate Appearance">
-      {/* optional: the count shows only once a Pitch is logged in this Plate Appearance */}
+      {/* optional: the Count shows in the Pitch label's row once a Pitch is logged, so it adds no line */}
       <div className="pitches" role="group" aria-label="Pitch">
+        <div className="group-head">
+          <span className="group-label">Pitch (optional)</span>
+          {game.count && <span className="pitch-count">Count {game.count.balls}-{game.count.strikes}</span>}
+        </div>
         {PITCHES.map((pitch) => (
           <button key={pitch} onClick={() => void tapPitch(pitch)}>
             {PITCH_LABELS[pitch]}
           </button>
         ))}
       </div>
-      {game.count && (
-        <p className="pitch-count">
-          Count {game.count.balls}-{game.count.strikes}
-        </p>
-      )}
       <div className="outcomes" role="group" aria-label="Outcome">
+        <div className="group-head">
+          <span className="group-label">Outcome</span>
+        </div>
         {OUTCOMES.map((outcome) => (
           <button
             key={outcome}
@@ -1839,12 +2232,15 @@ function LiveGame({ gameId, onEnded, onDone }: { gameId: string; onEnded: (gameI
       </div>
       {pending && (
         <div className="rbi" role="group" aria-label="RBI">
+          <div className="group-head">
+            <span className="group-label">RBI?</span>
+            <button onClick={() => setPending(undefined)}>Cancel</button>
+          </div>
           {[0, 1, 2, 3, 4].map((rbi) => (
             <button key={rbi} onClick={() => void pick(rbi)}>
               {rbi} RBI
             </button>
           ))}
-          <button onClick={() => setPending(undefined)}>Cancel</button>
         </div>
       )}
       {game.onBase && (
@@ -1860,7 +2256,8 @@ function LiveGame({ gameId, onEnded, onDone }: { gameId: string; onEnded: (gameI
           ))}
         </div>
       )}
-      <dl className="batting">
+      {/* softball: the batting line leaves the screen while the RBI or Base group is up; it stays in the page (#273) */}
+      <dl className="batting" hidden={Boolean(pending || game.onBase)}>
         {[
           ['AVG', rateText(game.batting.avg)],
           ['OBP', rateText(game.batting.obp)],
@@ -1891,11 +2288,11 @@ function LiveGame({ gameId, onEnded, onDone }: { gameId: string; onEnded: (gameI
                 aria-controls={shiftsOpen ? 'shift-list' : undefined}
                 onClick={() => setShiftsOpen(!shiftsOpen)}
               >
-                <span className="timer">{current ? `On court ${clockOf(current.ms)} · ${signed(current.plusMinus)}` : 'On bench'}</span>
+                <span className="timer">{current ? `On court ${clockOf(current.ms)} · Shift ${signed(current.plusMinus)}` : 'On bench'}</span>
                 <span>
                   {shiftsOpen
                     ? 'Shifts'
-                    : `${Math.round(game.playingShare * 100)}% · ${game.shifts.length} ${game.shifts.length === 1 ? 'Shift' : 'Shifts'} · Plus/Minus ${signed(game.plusMinus)}`}
+                    : `Playing Share ${Math.round(game.playingShare * 100)}% · ${game.shifts.length} ${game.shifts.length === 1 ? 'Shift' : 'Shifts'} · Plus/Minus ${signed(game.plusMinus)}`}
                 </span>
               </button>
               {shiftsOpen && (
@@ -1925,56 +2322,59 @@ function LiveGame({ gameId, onEnded, onDone }: { gameId: string; onEnded: (gameI
           {otherStats}
         </>
       )}
-      <div className="undo-slot">
-        <button className="undo" disabled={!game.undoable} onClick={undo}>
-          {game.undoable ? `Undo (last Event): ${undoLabel(game.undoable)}` : 'Undo (last Event)'}
-        </button>
-        {/* the toast covers the Undo button it names; its status region is mounted from the start, so each new text is announced (#246) */}
-        <div className="toast" role="status">
-          {toast && (
-            <>
-              <span>
-                <span aria-hidden="true">✓</span> {toast.label}
-              </span>
-              <button onClick={undo}>Undo</button>
-            </>
-          )}
+      {/* one dock at the bottom: Undo, the Period row and the End Game form, which stay on screen while the stat tiles scroll under them */}
+      <div className="dock" ref={dock}>
+        <div className="undo-slot">
+          <button className="undo" disabled={!game.undoable} onClick={undo}>
+            {game.undoable ? `Undo (last Event): ${undoLabel(game.undoable, game.sport)}` : 'Undo (last Event)'}
+          </button>
+          {/* the toast covers the Undo button it names; its status region is mounted from the start, so each new text is announced (#246) */}
+          <div className="toast" role="status">
+            {toast && (
+              <>
+                <span>
+                  <span aria-hidden="true">✓</span> {toast.label}
+                </span>
+                <button onClick={undo}>Undo</button>
+              </>
+            )}
+          </div>
         </div>
+        {/* the Period sits on the End Game row, so the live screen keeps its height at every Button Size */}
+        <div className="period-row">
+          <span className="period">{game.periodLabel}</span>
+          <button onClick={nextPeriod}>{periodStartLabel(game.sport)}</button>
+          {/* a second tap while the form is open only brings it back into view */}
+          <button className={ending ? 'primary' : undefined} aria-expanded={ending} onClick={() => (ending ? bringFormIntoView() : setEnding(true))}>
+            End Game
+          </button>
+          <button
+            aria-label="Field mode"
+            aria-pressed={field}
+            className={field ? 'primary sun' : 'sun'}
+            onClick={() => run((core) => core.setFieldMode(!field))}
+          >
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+            </svg>
+          </button>
+        </div>
+        {ending && (
+          <EndGameForm
+            formRef={endForm}
+            run={run}
+            gameId={gameId}
+            athleteName={game.athleteName}
+            score={game.score}
+            onCancel={() => setEnding(false)}
+            onEnded={() => {
+              setEnding(false);
+              onEnded(gameId);
+            }}
+          />
+        )}
       </div>
-      {/* the Period sits on the End Game row, so the live screen keeps its height at every Button Size */}
-      <div className="period-row">
-        <span className="period">{game.periodLabel}</span>
-        <button onClick={nextPeriod}>Next period</button>
-        {/* a second tap while the form is open only brings it back into view */}
-        <button className={ending ? 'primary' : undefined} aria-expanded={ending} onClick={() => (ending ? bringFormIntoView() : setEnding(true))}>
-          End Game
-        </button>
-        <button
-          aria-label="Field mode"
-          aria-pressed={field}
-          className={field ? 'primary sun' : 'sun'}
-          onClick={() => run((core) => core.setFieldMode(!field))}
-        >
-          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-            <circle cx="12" cy="12" r="4" />
-            <path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
-          </svg>
-        </button>
-      </div>
-      {ending && (
-        <EndGameForm
-          formRef={endForm}
-          run={run}
-          gameId={gameId}
-          athleteName={game.athleteName}
-          score={game.score}
-          onCancel={() => setEnding(false)}
-          onEnded={() => {
-            setEnding(false);
-            onEnded(gameId);
-          }}
-        />
-      )}
     </main>
   );
 }

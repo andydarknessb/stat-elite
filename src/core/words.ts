@@ -13,14 +13,13 @@ export const TILE_LABELS: Record<TileEventType, string> = {
   foul: 'FOUL',
 };
 
-/** Labels for every Event Undo can retract, except a Free Throw or Shot, which name their result (see undoLabel). */
-export const EVENT_LABELS: Record<Exclude<UndoableType, 'free_throw' | 'shot'>, string> = {
+/** Labels for every Event Undo can retract, except a Free Throw or Shot, which name their result, and a Period start, which names its sport (see undoLabel). */
+export const EVENT_LABELS: Record<Exclude<UndoableType, 'free_throw' | 'shot' | 'period_start'>, string> = {
   ...TILE_LABELS,
   sub_in: 'Sub In',
   sub_out: 'Sub Out',
   score: 'Score',
   game_end: 'End Game',
-  period_start: 'Next period',
   plate_appearance: 'Plate Appearance',
   pitch: 'Pitch',
   baserunning: 'Base',
@@ -82,18 +81,23 @@ export const clockOf = (ms: number) => {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 };
 
-export const undoLabel = (undoable: Undoable) =>
+/** A Period's end in words: basketball advances by Next period, softball and baseball by Next inning (plan: Periods). */
+export const periodStartLabel = (sport: LiveGame['sport']) => (sport === 'basketball' ? 'Next period' : 'Next inning');
+
+export const undoLabel = (undoable: Undoable, sport: LiveGame['sport']) =>
   undoable.type === 'free_throw'
     ? freeThrowLabel(undoable.made)
     : undoable.type === 'shot'
       ? shotLabel(undoable.value, undoable.made)
-      : undoable.base
-        ? baseLabel(undoable.base, undoable.stolen)
-        : undoable.pitch
-          ? PITCH_LABELS[undoable.pitch]
-          : undoable.outcome
-            ? outcomeLabel(undoable.outcome, undoable.strikeout)
-            : EVENT_LABELS[undoable.type];
+      : undoable.type === 'period_start'
+        ? periodStartLabel(sport)
+        : undoable.base
+          ? baseLabel(undoable.base, undoable.stolen)
+          : undoable.pitch
+            ? PITCH_LABELS[undoable.pitch]
+            : undoable.outcome
+              ? outcomeLabel(undoable.outcome, undoable.strikeout)
+              : EVENT_LABELS[undoable.type];
 
 /** A Game's result: the letter its badge shows and the word it reads (W Won, L Lost, T Tied). */
 export const resultOf = ({ team, opponent }: { team: number; opponent: number }) =>
@@ -125,8 +129,27 @@ export const gameDateText = (stored: string, today: Date) => {
   }).format(Date.UTC(year, month - 1, day));
 };
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const monthOf = (date: string) => MONTHS[Number(date.slice(5, 7)) - 1];
+const monthYearOf = (date: string) => `${monthOf(date)} ${date.slice(0, 4)}`;
+
+/**
+ * A Season's label from its dates (ADR 0011): "Nov 2026 to now" for the current one, "Mar to Nov 2026" for a past one within a single calendar year, "Nov 2025 to Mar 2026" across calendar years, "Before Mar 2026" for the first Season, "From Jan 2027" for one that starts after today, and "Up to now" for the first Season of a sport with no started Season. Dates are YYYY-MM-DD, and today is the phone's local date.
+ */
+export const seasonLabel = (season: { startDate?: string; endDate?: string }, today: string): string => {
+  const { startDate, endDate } = season;
+  if (!startDate) return endDate ? `Before ${monthYearOf(endDate)}` : 'Up to now';
+  if (startDate > today) return `From ${monthYearOf(startDate)}`;
+  if (!endDate || endDate > today) return `${monthYearOf(startDate)} to now`;
+  if (startDate.slice(0, 4) === endDate.slice(0, 4)) return `${monthOf(startDate)} to ${monthYearOf(endDate)}`;
+  return `${monthYearOf(startDate)} to ${monthYearOf(endDate)}`;
+};
+
 /** A count with its sign, as Plus/Minus reads: +3, 0, -2. */
 export const signed = (n: number) => (n > 0 ? `+${n}` : String(n));
+
+/** The sync badge: "All synced" at zero, else the rows that still wait only on this phone (plan: Outbox). */
+export const syncText = (notSynced: number) => (notSynced === 0 ? 'All synced' : `${notSynced} not synced · saved on this phone`);
 
 /** The totals a season or a Game shows, in words. */
 const lineText = (line: Line) =>

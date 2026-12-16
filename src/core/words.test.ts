@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import type { AthleteFate } from './appCore';
 import type { Undoable } from './eventLog';
-import { clockOf, fateLine, gameDateText, initials, rateText, resultOf, shotTallyText, undoLabel, zoneLabel } from './words';
+import { clockOf, fateLine, gameDateText, initials, periodStartLabel, rateText, resultOf, seasonLabel, shotTallyText, syncText, undoLabel, zoneLabel } from './words';
 
 const GAME_DATE_ROWS = [
   ['2026-11-05', 'Thu, Nov 5'],
@@ -31,6 +31,14 @@ it.each([
   ['three-right', 'Three-point right'],
 ] as const)('zoneLabel(%s) is %s', (zone, label) => {
   expect(zoneLabel(zone)).toBe(label);
+});
+
+it.each([
+  [0, 'All synced'],
+  [1, '1 not synced · saved on this phone'],
+  [12, '12 not synced · saved on this phone'],
+])('syncText(%i rows waiting) is %s', (rows, text) => {
+  expect(syncText(rows)).toBe(text);
 });
 
 it.each([
@@ -66,7 +74,16 @@ it.each([
   [undoable({ type: 'plate_appearance', outcome: 'strikeout', strikeout: 'swinging' }), 'Strikeout swinging'],
   [undoable({ type: 'baserunning', base: 'second', stolen: true }), '2nd (Stole)'],
 ])('undoLabel(%j) is %s', (event, text) => {
-  expect(undoLabel(event)).toBe(text);
+  expect(undoLabel(event, 'basketball')).toBe(text);
+});
+
+it.each([
+  ['basketball', 'Next period'],
+  ['softball', 'Next inning'],
+  ['baseball', 'Next inning'],
+] as const)('the Period-start label on %s is %s, on the Period button, its toast and Undo', (sport, label) => {
+  expect(periodStartLabel(sport)).toBe(label);
+  expect(undoLabel(undoable({ type: 'period_start' }), sport)).toBe(label);
 });
 
 it.each([
@@ -94,4 +111,23 @@ it.each([
   [tally(true, [0, 0], [1, 1], 1), '2PT 0/0 · 3PT 0/0 · FT 1/1 · 1 pt'],
 ])('shotTallyText(%j) is %s', (counts, text) => {
   expect(shotTallyText(counts)).toBe(text);
+});
+
+it.each([
+  [{ startDate: '2026-11-03' }, '2026-12-15', 'Nov 2026 to now'],
+  [{ startDate: '2026-11-03' }, '2026-11-03', 'Nov 2026 to now'],
+  [{ startDate: '2026-03-10', endDate: '2026-11-03' }, '2026-12-15', 'Mar to Nov 2026'],
+  [{ startDate: '2025-11-20', endDate: '2026-03-10' }, '2026-12-15', 'Nov 2025 to Mar 2026'],
+  [{ endDate: '2026-03-10' }, '2026-12-15', 'Before Mar 2026'],
+  [{}, '2026-12-15', 'Up to now'],
+  [{ startDate: '2027-01-05' }, '2026-12-15', 'From Jan 2027'],
+  [{ startDate: '2026-11-03', endDate: '2027-01-05' }, '2026-12-15', 'Nov 2026 to now'],
+  [{ startDate: '2026-01-15', endDate: '2026-12-01' }, '2026-12-15', 'Jan to Dec 2026'],
+  // the next Season starts today, so this one is past
+  [{ startDate: '2026-03-10', endDate: '2026-12-15' }, '2026-12-15', 'Mar to Dec 2026'],
+  // the start year is compared with the end date's year, not today's
+  [{ startDate: '2025-03-01', endDate: '2025-11-01' }, '2026-12-15', 'Mar to Nov 2025'],
+  [{ endDate: '2027-01-05' }, '2026-12-15', 'Before Jan 2027'],
+] as [{ startDate?: string; endDate?: string }, string, string][])('seasonLabel(%j, today %s) is %s', (season, today, label) => {
+  expect(seasonLabel(season, today)).toBe(label);
 });

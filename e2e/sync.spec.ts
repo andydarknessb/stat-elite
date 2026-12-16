@@ -2,9 +2,9 @@ import { expect, test } from '@playwright/test';
 import { openApp } from './openApp';
 import { addAthlete, addFirstAthlete, startGame } from './recorder';
 
-// A Game recorded with the network off uploads once the connection returns, and the badge reaches 0.
+// A Game recorded with the network off uploads once the connection returns, and the badge reads All synced.
 // The smoke runs with no Supabase URL or key, so no request may reach supabase.co (#9).
-test('a Game recorded offline uploads once the connection returns, and the badge reaches 0', async ({ page, context }) => {
+test('a Game recorded offline uploads once the connection returns, and the badge reads All synced', async ({ page, context }) => {
   const supabaseRequests: string[] = [];
   page.on('request', (request) => {
     if (request.url().includes('supabase.co')) supabaseRequests.push(request.url());
@@ -22,11 +22,62 @@ test('a Game recorded offline uploads once the connection returns, and the badge
   await page.getByRole('button', { name: 'End Game' }).click();
   await page.getByRole('button', { name: 'Save Final Score', exact: true }).click();
   // the Athlete, the Game, the steal and the End Game
-  await expect(page.getByText('4 not synced')).toBeVisible();
+  await expect(page.getByText('4 not synced · saved on this phone')).toBeVisible();
 
   await context.setOffline(false);
-  await expect(page.getByText('0 not synced')).toBeVisible();
+  await expect(page.getByText('All synced')).toBeVisible();
   expect(supabaseRequests).toEqual([]);
+});
+
+// The badge waits a second before it shows a count: a blip under a second around a stat tile tap reads All synced throughout (#278).
+test('the badge holds All synced through a blip under a second around a stat tile tap', async ({ page, context }) => {
+  await addFirstAthlete(page);
+  await startGame(page);
+  // every text the badge shows from here on, in order
+  await page.evaluate(() => {
+    const seen = [document.querySelector('.sync')?.textContent ?? ''];
+    (window as unknown as { badgeSeen: string[] }).badgeSeen = seen;
+    new MutationObserver(() => seen.push(document.querySelector('.sync')?.textContent ?? '')).observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
+  });
+
+  await context.setOffline(true);
+  await page.getByRole('button', { name: /^STL/ }).click();
+  await context.setOffline(false);
+  await expect(page.getByText('All synced')).toBeVisible();
+  const seen = await page.evaluate(() => (window as unknown as { badgeSeen: string[] }).badgeSeen);
+  expect(seen.filter((text) => text !== 'All synced')).toEqual([]);
+});
+
+// A row waiting from before a reload shows its count at once: rows already on the phone are not a blip, so All synced never shows (#290).
+test('a row waiting from before a reload shows its count at once, and All synced never shows', async ({ page, context }) => {
+  await openApp(page);
+  // the service worker precaches the app shell while it installs; a reload hands the page to it
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+  });
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Add Athlete' })).toBeVisible();
+
+  await context.setOffline(true);
+  await addAthlete(page);
+  // every text the badge shows from the start of the next load, before the page's own scripts run
+  await page.addInitScript(() => {
+    const seen: string[] = [];
+    (window as unknown as { badgeSeen: string[] }).badgeSeen = seen;
+    new MutationObserver(() => {
+      const text = document.querySelector('.sync')?.textContent;
+      if (text) seen.push(text);
+    }).observe(document, { subtree: true, childList: true, characterData: true });
+  });
+  await page.reload();
+  await expect(page.getByText(/^[1-9][0-9]* not synced · saved on this phone$/)).toBeVisible();
+  const seen = await page.evaluate(() => (window as unknown as { badgeSeen: string[] }).badgeSeen);
+  expect(seen.length).toBeGreaterThan(0);
+  expect(seen).not.toContain('All synced');
 });
 
 // A wrong code on the sign-in screen offers a new code with the email kept, and the code and error clear; the right one then signs in (#76).
@@ -46,7 +97,7 @@ test('a wrong code on the sign-in screen offers a new code with the email kept, 
   await expect(page.getByLabel('Code')).toHaveValue('');
   await page.getByLabel('Code').fill('123456');
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await expect(page.getByText('0 not synced')).toBeVisible();
+  await expect(page.getByText('All synced')).toBeVisible();
 });
 
 // Signed in as refused@example.com, the stand-in refuses every upload: Home says so, and the live screen does not (#208).
@@ -71,7 +122,7 @@ test('offline, with rows waiting and none refused, Home does not show the notice
   await startGame(page);
   await page.getByRole('button', { name: 'End Game' }).click();
   await page.getByRole('button', { name: 'Save Final Score', exact: true }).click();
-  await expect(page.getByText(/^[1-9][0-9]* not synced$/)).toBeVisible();
+  await expect(page.getByText(/^[1-9][0-9]* not synced · saved on this phone$/)).toBeVisible();
   await page.getByRole('button', { name: 'Done' }).click();
 
   await expect(page.getByRole('button', { name: 'Start Game' })).toBeVisible();
@@ -91,14 +142,14 @@ test('a Game recorded offline after sign-in uploads when the connection returns,
   await page.getByRole('button', { name: /^STL/ }).click();
   await page.getByRole('button', { name: 'End Game' }).click();
   await page.getByRole('button', { name: 'Save Final Score', exact: true }).click();
-  await expect(page.getByText('0 not synced')).toBeVisible();
+  await expect(page.getByText('All synced')).toBeVisible();
   await page.getByRole('button', { name: 'Done' }).click();
 
   await context.setOffline(true);
   await startGame(page);
-  await expect(page.getByText(/^[1-9][0-9]* not synced$/)).toBeVisible();
+  await expect(page.getByText(/^[1-9][0-9]* not synced · saved on this phone$/)).toBeVisible();
 
   await context.setOffline(false);
-  await expect(page.getByText('0 not synced')).toBeVisible();
+  await expect(page.getByText('All synced')).toBeVisible();
   expect(supabaseRequests).toEqual([]);
 });

@@ -29,7 +29,7 @@ The Account an Athlete belongs to, with sole say over its Members.
 _Avoid_: admin, creator
 
 **Member**:
-An Account invited to share an Athlete. A Member sees every Game of that Athlete, can record new ones, and edits the Athlete's name and number.
+An Account invited to share an Athlete. A Member sees every Game of that Athlete, can record new ones, edits the Athlete's name, and starts and edits its Seasons.
 _Avoid_: co-parent (outside UI copy), collaborator, guest, viewer
 
 **Invite**:
@@ -79,7 +79,7 @@ A finished Game its Recorder removed: every Phone hides it, and its row stays on
 _Avoid_: deleted game, erased game, trashed game
 
 **Season**:
-Every finished Game an Athlete has in one sport, whenever it was played; a Removed Game is left out.
+One stretch of an Athlete's Games in one sport, with the number the Athlete wore in it. A started Season runs from its start date until the next Season in that sport starts; the Games dated before the first started Season form the first Season, which uses the Athlete's own number. A Game belongs to the Season its date falls in. A Season's stats count its finished Games; a Removed Game is left out.
 _Avoid_: career, all-time, year
 
 **Period**:
@@ -193,6 +193,10 @@ _Avoid_: Bleacher Mode, Oversized, target resizing
 **Field mode**:
 The light, high-contrast theme for bright sun, switched from Settings or the live screen. The app is dark otherwise, whatever the device's setting.
 _Avoid_: sun mode, outdoor mode, light mode
+
+**Sync**:
+A Phone exchanging rows with the server: the Outbox's rows upload, and the rows the Account can see download. It happens only while the app is open.
+_Avoid_: refresh, replication, backup
 
 **Outbox**:
 The rows on a Phone waiting to upload, in the order they were written.
