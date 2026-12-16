@@ -26,6 +26,17 @@ create policy member_edits_seasons on seasons for update to authenticated
   using (exists (select 1 from members m where m.athlete_id = seasons.athlete_id and m.member_id = (select auth.uid())))
   with check (exists (select 1 from members m where m.athlete_id = seasons.athlete_id and m.member_id = (select auth.uid())));
 
+-- A Season keeps its Athlete, as a Game does: without this a Member who owns another Athlete could move a shared Athlete's Season to its own.
+create function season_keeps_athlete() returns trigger language plpgsql set search_path = '' as $$
+begin
+  if new.athlete_id is distinct from old.athlete_id then
+    raise exception 'a Season keeps its Athlete';
+  end if;
+  return new;
+end $$;
+
+create trigger seasons_keep_athlete before update on seasons for each row execute function season_keeps_athlete();
+
 -- delete_my_account as 20261101120000 has it, with a shared Athlete's Seasons passing to its heir too.
 create or replace function delete_my_account() returns void
 language sql security definer set search_path = ''

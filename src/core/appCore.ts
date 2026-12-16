@@ -805,7 +805,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
       return id;
     },
 
-    /** Starts a Season: its sport, start date and number, for the Athlete. Any Phone holding the Athlete may start one, and a future start date is allowed: the Season before it stays current until then (ADR 0011). Refused, with no row written, for a sport that already has one on that date. */
+    /** Starts a Season: its sport, start date and number, for the Athlete. Any Phone holding the Athlete may start one, and a future start date is allowed: the Season before it stays current until then (ADR 0011). Refused, with no row written, for an Athlete this Phone does not hold, and for a sport that already has one on that date. */
     async startSeason({
       athleteId,
       sport,
@@ -816,7 +816,9 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
       const id = crypto.randomUUID();
       const ts = now();
       // the check and the add share one transaction, so two quick taps cannot both pass the check
-      await write([store.seasons], async () => {
+      await write([store.seasons, store.athletes], async () => {
+        // an Athlete dropped while the form was open is not on this Phone: its Season would be refused by the server for ever and block the Outbox
+        if (!(await store.athletes.get(athleteId))) throw new Error('This Athlete is not on this Phone');
         const taken = await store.seasons
           .where('athlete_id')
           .equals(athleteId)
@@ -1104,7 +1106,8 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
         if (!current && !finished.some(({ live }) => live.sport === sport)) return [];
         // the current Season's Games; the first Season's have no id, so they match an undefined one
         const played = finished.filter(({ live, row }) => live.sport === sport && row.season === current?.id).map(({ live }) => live);
-        const season = { id: current?.id, startDate: current?.start_date };
+        // a first Season carries neither key at all (ADR 0011)
+        const season = current ? { id: current.id, startDate: current.start_date } : {};
         return [
           sport === 'basketball'
             ? { sport, line: lineOf(played), ...season }

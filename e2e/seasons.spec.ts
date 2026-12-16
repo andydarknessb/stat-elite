@@ -86,3 +86,22 @@ test('a second Season in the same sport on the same start date is refused, and C
   await page.getByRole('button', { name: 'Cancel' }).click();
   await expect(page.getByRole('heading', { name: 'Edit Athlete' })).toBeVisible();
 });
+
+test('changing the Sport in the Season form refills the number with that sport\'s last number', async ({ page }) => {
+  await addFirstAthlete(page, { number: '12' });
+  await startSeason(page, { number: '7' });
+  await expect(page.getByText('#7', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Edit' }).click();
+  await page.getByRole('button', { name: 'Start a new Season' }).click();
+  await expect(page.getByLabel('Number')).toHaveValue('7');
+  await page.getByLabel('Sport').selectOption('softball');
+  await expect(page.getByLabel('Number')).toHaveValue('12');
+  await page.getByLabel('Number').fill('33');
+  // the refill replaces what was typed: back to basketball gives its last number, 7
+  await page.getByLabel('Sport').selectOption('basketball');
+  await expect(page.getByLabel('Number')).toHaveValue('7');
+
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByRole('heading', { name: 'Edit Athlete' })).toBeVisible();
+});

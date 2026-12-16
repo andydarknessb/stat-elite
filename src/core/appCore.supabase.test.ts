@@ -349,6 +349,14 @@ test('after the Owner deletes their Account, the Member who inherits the Athlete
   const account = await member.core.phoneAccount();
   expect(account).toMatchObject({ state: 'signed-in' });
   expect(await member.inspect.athletes.get(athleteId)).toMatchObject({ owner_id: (account as { id: string }).id });
+
+  // a Phone that holds nothing reads the Season and the Athlete from the server, so both survived the deletion there
+  const fresh = phone(db);
+  await signIn(fresh.core, 'sam@example.com');
+  await settled(fresh);
+  expect(await fresh.inspect.seasons.get(id)).toMatchObject({ jersey_number: '7' });
+  expect(await fresh.inspect.athletes.get(athleteId)).toMatchObject({ owner_id: (account as { id: string }).id });
+
   await member.core.startSeason({ athleteId, sport: 'softball', startDate: '2026-10-02', jerseyNumber: '3' });
   await settled(member);
 });

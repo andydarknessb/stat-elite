@@ -419,6 +419,20 @@ describe('the Supabase adapter over the double refuses the rows the real schema 
     await expect(stranger.upload('seasons', season(strangerId, { id: OTHER_SEASON }))).rejects.toThrow('foreign key');
     expect(await owner.download('seasons')).toEqual([]);
   });
+
+  test('a Member moving a Season to an Athlete of its own is refused, and the Season stays', async () => {
+    const owner = await signedIn(backend, 'casey@example.com');
+    const me = (await owner.session())!;
+    await owner.upload('athletes', athlete(me));
+    await owner.upload('seasons', season(me));
+    const member = await signedIn(backend, 'sam@example.com');
+    const memberId = (await member.session())!;
+    await member.acceptInvite(await owner.createInvite(ATHLETE));
+    await member.upload('athletes', { ...athlete(memberId, 'Sam'), id: NEW_ATHLETE });
+
+    await expect(member.upload('seasons', season(memberId, { athlete_id: NEW_ATHLETE }))).rejects.toThrow('a Season keeps its Athlete');
+    expect(await owner.download('seasons')).toMatchObject([{ id: SEASON, athlete_id: ATHLETE }]);
+  });
 });
 
 // a Supabase client whose write answers the given error and status, as the real client does when the server answers a row
