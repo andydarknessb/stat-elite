@@ -239,9 +239,34 @@ test('choosing the earlier Season shows its tiles and its Games only', async ({ 
 test('All lists the Games of both Seasons', async ({ page }) => {
   await twoSeasons(page);
   await openBasketballOnGamesTab(page);
-  await page.getByRole('button', { name: 'All', exact: true }).click();
+  // Basketball shows the current Season only: the picker, and its one Game
+  await expect(page.getByRole('group', { name: 'Seasons' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Opponent/ })).toHaveCount(1);
 
+  await page.getByRole('button', { name: 'All', exact: true }).click();
   await expect(page.getByRole('button', { name: /Opponent/ })).toHaveCount(3);
   await expect(page.getByRole('group', { name: 'Seasons' })).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Season', exact: true })).toHaveCount(0);
+});
+
+test('choosing All or another sport forgets the Season chosen', async ({ page }) => {
+  await twoSeasons(page);
+  await recordSoftballGame(page, 'Casey', day(1));
+  await openBasketballOnGamesTab(page);
+
+  const picker = page.getByRole('group', { name: 'Seasons' });
+  await picker.getByRole('button', { name: /^Before / }).click();
+  await expect(picker.getByRole('button', { name: /^Before / })).toHaveAttribute('aria-pressed', 'true');
+
+  // All, then Basketball again: the current Season is chosen once more, with its one Game
+  await page.getByRole('button', { name: 'All', exact: true }).click();
+  await page.getByRole('button', { name: 'Basketball', exact: true }).click();
+  await expect(picker.getByRole('button', { name: /to now$/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: /Opponent/ })).toHaveCount(1);
+
+  // the earlier Season again, then Softball, then Basketball: the current Season again
+  await picker.getByRole('button', { name: /^Before / }).click();
+  await page.getByRole('button', { name: 'Softball', exact: true }).click();
+  await page.getByRole('button', { name: 'Basketball', exact: true }).click();
+  await expect(picker.getByRole('button', { name: /to now$/ })).toHaveAttribute('aria-pressed', 'true');
 });

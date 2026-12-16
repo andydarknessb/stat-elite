@@ -1186,9 +1186,9 @@ function GamesTab({ athleteId, onOpen }: { athleteId: string; onOpen: (gameId: s
   const seasons = feed.seasons;
   const season = seasons.find((s) => s.sport === chosen);
   // the sport's Seasons the picker shows; the one chosen is the current Season, which comes first, unless another was picked
-  const picks = chosen ? feed.history.filter((s) => s.sport === chosen) : [];
+  const picks = chosen ? feed.picker.filter((s) => s.sport === chosen) : [];
   const picked: PickedSeason | undefined = picks.find((s) => keyOf(s) === chosenKey) ?? picks[0];
-  // a sport with no history entry (not expected: history has every sport in seasons) keeps its whole season
+  // the picker is empty only with no Game and no Season, when seasons is the fallback zero basketball entry: that sport then shows its whole season, which is no Game
   const games = season ? feed.games.filter((game) => game.sport === season.sport && (!picked || game.season === picked.id)) : feed.games;
   // a sport or All starts over on that sport's current Season
   const choose = (sport?: Season['sport']) => {

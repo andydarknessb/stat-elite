@@ -188,8 +188,8 @@ export type PickedSeason = Season & { label: string };
 /** The Games feed: each sport's current Season, the Seasons the Games tab can pick, and every finished Game, newest first. */
 export interface GameFeed {
   seasons: Season[];
-  /** Every Season the Games tab's picker can show, sport by sport: the current Season first, then each earlier one with a finished Game, newest first (ADR 0011). */
-  history: PickedSeason[];
+  /** Every Season the Games tab's picker can show, sport by sport: the current Season first, then each other Season with a finished Game, whenever it starts, newest first (ADR 0011). */
+  picker: PickedSeason[];
   games: FeedGame[];
 }
 
@@ -1165,7 +1165,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
 
     liveGame,
 
-    /** The Games feed: each sport's current Season, the Seasons the Games tab's picker shows (history), and every finished Game, newest first (ADR 0011). */
+    /** The Games feed: each sport's current Season, the Seasons the Games tab's picker lists, and every finished Game, newest first (ADR 0011). */
     async gameFeed(athleteId: string): Promise<GameFeed> {
       // shortcut: reads every Game's Events on each feed read, fine for one Athlete's season; upgrade with a stored season line when the feed reads slow
       const today = localDate(clock());
@@ -1186,24 +1186,25 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
         const season = current ? { id: current.id, startDate: current.start_date } : {};
         return { ...statsOf(sport, gamesIn(sport, current?.id)), ...season };
       });
-      const history: PickedSeason[] = sports.flatMap((sport) => {
+      const picker: PickedSeason[] = sports.flatMap((sport) => {
         const current = seasonOn(seasonRows, sport, today);
         // every Season of the sport, newest first, future ones included: a started Season ends where the next newer one starts
         const ofSport = seasonRows.filter((s) => s.sport === sport).sort((a, b) => bySeasonOrder(b, a));
-        // the started Seasons that have begun, newest first, then the first Season (no row), which ends at the oldest started one
+        // one candidate per Season, newest first, then the first Season (no row), which ends at the oldest Season's start
         const candidates: { row?: SeasonRow; endDate?: string }[] = [
-          ...ofSport.flatMap((row, i) => (row.start_date <= today ? [{ row, endDate: ofSport[i - 1]?.start_date }] : [])),
+          ...ofSport.map((row, i) => ({ row, endDate: ofSport[i - 1]?.start_date })),
           { endDate: ofSport.at(-1)?.start_date },
         ];
-        return candidates.flatMap(({ row, endDate }) => {
-          const played = gamesIn(sport, row?.id);
-          // kept while it is the current Season, or while a finished Game of the sport belongs to it
-          if (row?.id !== current?.id && played.length === 0) return [];
+        // listed when it is the current Season or a finished Game of the sport is in it, whenever it starts (ADR 0011)
+        const listed = candidates.filter(({ row }) => row?.id === current?.id || gamesIn(sport, row?.id).length > 0);
+        // the current Season first, then the others newest first
+        const ordered = [...listed.filter(({ row }) => row?.id === current?.id), ...listed.filter(({ row }) => row?.id !== current?.id)];
+        return ordered.map(({ row, endDate }) => {
           const dates = row ? { id: row.id, startDate: row.start_date } : {};
-          return [{ ...statsOf(sport, played), ...dates, label: seasonLabel({ startDate: row?.start_date, endDate }, today) }];
+          return { ...statsOf(sport, gamesIn(sport, row?.id)), ...dates, label: seasonLabel({ startDate: row?.start_date, endDate }, today) };
         });
       });
-      return { seasons: seasons.length > 0 ? seasons : [{ sport: 'basketball', line: lineOf([]) }], history, games };
+      return { seasons: seasons.length > 0 ? seasons : [{ sport: 'basketball', line: lineOf([]) }], picker, games };
     },
 
     /** A finished Game's summary; undefined while the Game is still in progress, or once it is removed. */
