@@ -782,10 +782,10 @@ function HomeScreen({ athlete, next }: { athlete: AthleteFields; next: Home['nex
   const [tab, setTab] = useState<Tab>('home');
   // the finished Game whose summary is open, from either tab
   const [summary, setSummary] = useState<string>();
-  // the number beside the Athlete is the one of the sport the season card shows; with no card on screen, the Athlete's own
-  const [shown, setShown] = useState<{ athleteId: string; sport: Season['sport'] }>();
-  const sport = shown?.athleteId === athlete.id ? shown.sport : undefined;
-  const number = sport ? athlete.numbers[sport] : athlete.jerseyNumber;
+  // the number beside the Athlete is the one of the sport the season card reports, or the Athlete's own when no card is on screen; nothing until this Athlete reports
+  const [shown, setShown] = useState<{ athleteId: string; sport: Season['sport'] | null }>();
+  const reported = shown?.athleteId === athlete.id ? shown : undefined;
+  const number = !reported ? null : reported.sport ? athlete.numbers[reported.sport] : athlete.jerseyNumber;
   if (form === 'setup') {
     return <GameSetupForm athleteId={athlete.id} onCancel={() => setForm(undefined)} />;
   }
@@ -859,7 +859,9 @@ function HomeScreen({ athlete, next }: { athlete: AthleteFields; next: Home['nex
           Start Game
         </button>
         <button onClick={() => setForm('backlog')}>Add past Game</button>
+        {/* keyed by Athlete: a switch starts its feed empty, so the number waits for this Athlete's report and not the last one's */}
         <SeasonAndRecent
+          key={athlete.id}
           athleteId={athlete.id}
           onOpen={setSummary}
           onShow={(shownSport) =>
@@ -1048,13 +1050,18 @@ function ResultRow({ game, onOpen }: { game: FeedGame; onOpen: (gameId: string) 
 }
 
 /** Home's season card, shown once the Athlete has a finished Game or a started Season, then its three most recent finished Games as result rows. */
-function SeasonAndRecent({ athleteId, onOpen, onShow }: { athleteId: string; onOpen: (gameId: string) => void; onShow: (sport: Season['sport']) => void }) {
+function SeasonAndRecent({ athleteId, onOpen, onShow }: { athleteId: string; onOpen: (gameId: string) => void; onShow: (sport: Season['sport'] | null) => void }) {
   const feed = useLive((live) => live.gameFeed(athleteId), [athleteId]);
+  const card = feed !== undefined && feed !== null && (feed.games.length > 0 || feed.seasons.some((s) => s.id));
+  // the card reports its own sport; once the feed has loaded with no card, null tells Home the Athlete's own number is the one beside it
+  useEffect(() => {
+    if (feed && !card) onShow(null);
+  }, [feed === undefined || feed === null, card]);
   if (!feed) return null;
   return (
     <>
       {/* keyed by Athlete: a switch opens its own season on its first sport, not the one chosen for the last */}
-      {(feed.games.length > 0 || feed.seasons.some((s) => s.id)) && <SeasonCard key={athleteId} feed={feed} onShow={onShow} />}
+      {card && <SeasonCard key={athleteId} feed={feed} onShow={onShow} />}
       <section className="card" aria-label="Recent Games">
         <h2>Recent Games</h2>
         {feed.games.length === 0 && <p>No finished Games yet.</p>}

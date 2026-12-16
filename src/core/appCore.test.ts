@@ -4657,6 +4657,7 @@ test("starting a basketball Season leaves the softball season as it was", async 
   await core.endGame(softball, { teamScore: 0, opponentScore: 0 });
   await scoredOn(core, athleteId, '2026-10-28');
   const softballBefore = (await core.gameFeed(athleteId)).seasons.find((s) => s.sport === 'softball');
+  expect(softballBefore).toBeDefined();
 
   await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-30', jerseyNumber: '7' });
   const after = await core.gameFeed(athleteId);
@@ -4672,6 +4673,8 @@ test('a Season that starts after today changes nothing today', async () => {
   const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
   await scoredOn(core, athleteId, '2026-10-29');
   const feedBefore = await core.gameFeed(athleteId);
+  // a first Season's entry has no id or start date keys at all (ADR 0011)
+  expect(Object.keys(feedBefore.seasons[0]).sort()).toEqual(['line', 'sport']);
   const homeBefore = await core.home();
 
   await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-11-15', jerseyNumber: '7' });
@@ -4699,7 +4702,8 @@ test('a second Season in the same sport on the same start date is refused, and t
 
 test('an Athlete with no Game and a started Season has a zero season for that sport', async () => {
   const { core, inspect } = setup(new Date(2026, 9, 30, 12));
-  const athleteId = await core.addAthlete({ name: 'Casey' });
+  // the Athlete has a number, so a blank Season number must not fall back to it
+  const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
   const id = await core.startSeason({ athleteId, sport: 'softball', startDate: '2026-10-30', jerseyNumber: ' ' });
 
   const feed = await core.gameFeed(athleteId);
@@ -4708,7 +4712,8 @@ test('an Athlete with no Game and a started Season has a zero season for that sp
   ]);
   expect(feed.games).toEqual([]);
   expect(await inspect.seasons.get(id)).toMatchObject({ jersey_number: null });
-  expect((await core.home()).athlete?.numbers).toEqual({ basketball: null, softball: null, baseball: null });
+  expect((await core.home()).athlete?.numbers).toEqual({ basketball: '12', softball: null, baseball: '12' });
+  expect((await core.seasonSetup(athleteId)).numbers).toEqual({ basketball: '12', softball: '', baseball: '12' });
 });
 
 test('Practice Focus returns the same cards before and after a Season is started', async () => {
@@ -4817,4 +4822,10 @@ test("a Game in a Season whose number is blank is marked with the Athlete's init
   const during = await scoredOn(core, athleteId, '2026-10-30');
   expect((await core.gameCard(during))?.mark).toBe('CJ');
   expect((await core.gameCard(before))?.mark).toBe('12');
+
+test('a Season for an Athlete the Phone does not hold is refused, and nothing is queued', async () => {
+  const { core, inspect } = setup(new Date(2026, 9, 30, 12));
+  await expect(core.startSeason({ athleteId: 'gone', sport: 'basketball', startDate: '2026-10-30', jerseyNumber: '7' })).rejects.toThrow('This Athlete is not on this Phone');
+  expect(await inspect.seasons.count()).toBe(0);
+  expect(await inspect.outbox.count()).toBe(0);
 });

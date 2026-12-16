@@ -587,4 +587,28 @@ begin
 end $$;
 reset role;
 
+-- A Season keeps its Athlete, as a Game does (ADR 0011). G owns Lane and is a Member of Sage, so row-level security alone would let it move Sage's Season to Lane.
+reset role;
+insert into auth.users values ('00000000-0000-0000-0000-0000000000a8');
+insert into athletes (id, owner_id, name) values ('10000000-0000-0000-0000-0000000000a8', '00000000-0000-0000-0000-0000000000a8', 'Lane');
+insert into members (athlete_id, member_id) values ('10000000-0000-0000-0000-0000000000a9', '00000000-0000-0000-0000-0000000000a8');
+
+-- The Owner has a second Athlete of its own, and still cannot move Sage's Season to it.
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000d9', false);
+insert into athletes (id, owner_id, name) values ('10000000-0000-0000-0000-0000000000a7', '00000000-0000-0000-0000-0000000000d9', 'Rowan');
+select pg_temp.expect_fail_with($$update seasons set athlete_id = '10000000-0000-0000-0000-0000000000a7' where id = '50000000-0000-0000-0000-0000000000a1'$$, 'a Season keeps its Athlete', 'the Owner moving its Season to another of its Athletes');
+
+-- G cannot move the Season to Lane, and the Season stays Sage's for its Owner.
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000a8', false);
+select pg_temp.expect_fail_with($$update seasons set athlete_id = '10000000-0000-0000-0000-0000000000a8', owner_id = '00000000-0000-0000-0000-0000000000a8' where id = '50000000-0000-0000-0000-0000000000a1'$$, 'a Season keeps its Athlete', 'a Member moving a Season to its own Athlete');
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000d9', false);
+do $$
+begin
+  if (select athlete_id from seasons where id = '50000000-0000-0000-0000-0000000000a1') <> '10000000-0000-0000-0000-0000000000a9' then
+    raise exception 'a Season should keep its Athlete, Sage';
+  end if;
+end $$;
+reset role;
+
 \echo 'schema.test.sql: all checks passed'
