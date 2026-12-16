@@ -360,3 +360,159 @@ test('after the Owner deletes their Account, the Member who inherits the Athlete
   await member.core.startSeason({ athleteId, sport: 'softball', startDate: '2026-10-02', jerseyNumber: '3' });
   await settled(member);
 });
+
+// a Phone whose clock the test moves: a download takes a row only when its edit is strictly later (ADR 0001)
+function phoneAt(db: PGlite, at: string) {
+  const name = `supabase-scenario-${++stores}`;
+  const server = createSupabaseServer(supabaseDouble(db));
+  const clock = { at };
+  const core = createAppCore({ clock: () => new Date(clock.at), store: openStore(name), server });
+  return { core, inspect: openStore(name), clock };
+}
+
+test("a Member's Phone edits and then removes a Season, and the Owner's Phone shows each result after Sync", async () => {
+  const db = await schemaDatabase();
+  const owner = phone(db);
+  const member = phoneAt(db, '2026-10-30T19:00:00Z');
+
+  await signIn(owner.core, 'casey@example.com');
+  const athleteId = await owner.core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  const id = await owner.core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-01', jerseyNumber: '7' });
+  await settled(owner);
+  const token = await owner.core.createInvite(athleteId);
+
+  await signIn(member.core, 'sam@example.com');
+  await member.core.acceptInvite(token);
+  await member.core.refresh();
+  await settled(member);
+
+  await member.core.editSeason({ id, startDate: '2026-09-15', jerseyNumber: '9' });
+  await settled(member);
+  await owner.core.refresh();
+  await settled(owner);
+  expect(await owner.inspect.seasons.get(id)).toMatchObject({ start_date: '2026-09-15', jersey_number: '9' });
+  expect((await owner.core.home()).athlete?.numbers.basketball).toBe('9');
+
+  // the removal is stamped later than the edit, so the Owner's download takes it
+  member.clock.at = '2026-10-30T20:00:00Z';
+  await member.core.removeSeason(id);
+  await settled(member);
+  await owner.core.refresh();
+  await settled(owner);
+  expect((await owner.core.home()).athlete?.numbers.basketball).toBe('12');
+  expect((await owner.core.seasons(athleteId)).filter((entry) => entry.id !== undefined)).toEqual([]);
+});
+
+test("an edit stamped after another Phone's removal brings the Season back on every Phone, and a removal stamped after an edit hides it on every Phone", async () => {
+  const db = await schemaDatabase();
+  const owner = phoneAt(db, '2026-10-30T10:00:00Z');
+  const member = phoneAt(db, '2026-10-30T11:00:00Z');
+  const fresh = phoneAt(db, '2026-10-30T15:00:00Z');
+
+  await signIn(owner.core, 'casey@example.com');
+  const athleteId = await owner.core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  const id = await owner.core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-01', jerseyNumber: '7' });
+  await settled(owner);
+  const token = await owner.core.createInvite(athleteId);
+
+  await signIn(member.core, 'sam@example.com');
+  await member.core.acceptInvite(token);
+  await member.core.refresh();
+  await settled(member);
+
+  // the Member removes the Season at 11:00; the Owner has not synced, and edits it at 12:00
+  await member.core.removeSeason(id);
+  await settled(member);
+  owner.clock.at = '2026-10-30T12:00:00Z';
+  await owner.core.editSeason({ id, startDate: '2026-10-01', jerseyNumber: '8' });
+  await settled(owner);
+
+  await member.core.refresh();
+  await owner.core.refresh();
+  await settled(member, owner);
+  await signIn(fresh.core, 'casey@example.com');
+  for (const { core } of [member, owner, fresh]) {
+    expect((await core.home()).athlete?.numbers.basketball).toBe('8');
+    expect(await core.seasons(athleteId)).toEqual(expect.arrayContaining([expect.objectContaining({ id, startDate: '2026-10-01', number: '8' })]));
+  }
+
+  // a softball Season: the Member edits its number at 13:00, and the Owner, not yet synced, removes it at 14:00
+  owner.clock.at = '2026-10-30T12:30:00Z';
+  const softball = await owner.core.startSeason({ athleteId, sport: 'softball', startDate: '2026-10-02', jerseyNumber: '5' });
+  await settled(owner);
+  await member.core.refresh();
+  await settled(member);
+  member.clock.at = '2026-10-30T13:00:00Z';
+  await member.core.editSeason({ id: softball, startDate: '2026-10-02', jerseyNumber: '3' });
+  await settled(member);
+  owner.clock.at = '2026-10-30T14:00:00Z';
+  await owner.core.removeSeason(softball);
+  await settled(owner);
+
+  await member.core.refresh();
+  await owner.core.refresh();
+  await settled(member, owner);
+  const second = phoneAt(db, '2026-10-30T15:00:00Z');
+  await signIn(second.core, 'casey@example.com');
+  for (const { core } of [member, owner, second]) {
+    expect((await core.seasons(athleteId)).filter((entry) => entry.sport === 'softball' && entry.id !== undefined)).toEqual([]);
+    expect((await core.home()).athlete?.numbers.softball).toBe('12');
+  }
+});
+
+// the Owner starts a Season, and its stored row is then left the way a build from before removals left it: no removed value.
+// The Member accepts the Invite and holds the Season; the Owner's Phone stays un-synced from here on.
+async function ownerStartsAndMemberHolds(db: PGlite) {
+  const owner = phoneAt(db, '2026-10-30T10:00:00Z');
+  const member = phoneAt(db, '2026-10-30T11:00:00Z');
+  const fresh = phoneAt(db, '2026-10-30T15:00:00Z');
+
+  await signIn(owner.core, 'casey@example.com');
+  const athleteId = await owner.core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  const id = await owner.core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-01', jerseyNumber: '7' });
+  await settled(owner);
+  await owner.inspect.seasons.where('id').equals(id).modify((row) => {
+    delete row.removed;
+  });
+  expect(await owner.inspect.seasons.get(id)).not.toHaveProperty('removed');
+  const token = await owner.core.createInvite(athleteId);
+
+  await signIn(member.core, 'sam@example.com');
+  await member.core.acceptInvite(token);
+  await member.core.refresh();
+  await settled(member);
+  return { owner, member, fresh, athleteId, id };
+}
+
+test("a Season a Phone holds from before removals, with no removed value, is brought back by its later edit on every Phone", async () => {
+  const db = await schemaDatabase();
+  const { owner, member, fresh, athleteId, id } = await ownerStartsAndMemberHolds(db);
+
+  // the Member removes the Season at 11:00; the Owner, not yet synced, edits it at 12:00
+  await member.core.removeSeason(id);
+  await settled(member);
+  owner.clock.at = '2026-10-30T12:00:00Z';
+  await owner.core.editSeason({ id, startDate: '2026-10-01', jerseyNumber: '8' });
+  await settled(owner);
+
+  await member.core.refresh();
+  await owner.core.refresh();
+  await settled(member, owner);
+  await signIn(fresh.core, 'casey@example.com');
+  for (const { core } of [member, owner, fresh]) {
+    expect((await core.home()).athlete?.numbers.basketball).toBe('8');
+    expect(await core.seasons(athleteId)).toEqual(expect.arrayContaining([expect.objectContaining({ id, startDate: '2026-10-01', number: '8' })]));
+  }
+});
+
+test("a Season a Phone holds from before removals, with no removed value, is hidden on the Owner's Phone when a Member removes it and the Owner does not edit", async () => {
+  const db = await schemaDatabase();
+  const { owner, member, athleteId, id } = await ownerStartsAndMemberHolds(db);
+
+  await member.core.removeSeason(id);
+  await settled(member);
+  await owner.core.refresh();
+  await settled(owner);
+  expect((await owner.core.home()).athlete?.numbers.basketball).toBe('12');
+  expect((await owner.core.seasons(athleteId)).filter((entry) => entry.id !== undefined)).toEqual([]);
+});

@@ -14,6 +14,7 @@ export type LiveReads = Pick<
   | 'isOwner'
   | 'gameSetup'
   | 'seasonSetup'
+  | 'seasons'
   | 'gameFeed'
   | 'practiceFocus'
   | 'gameSummary'

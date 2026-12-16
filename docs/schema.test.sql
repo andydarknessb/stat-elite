@@ -611,4 +611,19 @@ begin
 end $$;
 reset role;
 
+-- ADR 0011: a Member removes the Season it started; the Owner reads it as removed, and its other Season as not (the pattern of ADR 0006).
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000e9', false);
+update seasons set removed = true where id = '50000000-0000-0000-0000-0000000000a2';
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000d9', false);
+do $$
+declare r boolean;
+begin
+  select removed into r from seasons where id = '50000000-0000-0000-0000-0000000000a2';
+  if r is distinct from true then raise exception 'the Owner should see the Season its Member removed as removed, saw %', r; end if;
+  select removed into r from seasons where id = '50000000-0000-0000-0000-0000000000a1';
+  if r is distinct from false then raise exception 'the Owner should see its other Season as not removed, saw %', r; end if;
+end $$;
+reset role;
+
 \echo 'schema.test.sql: all checks passed'

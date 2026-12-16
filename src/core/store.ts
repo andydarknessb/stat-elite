@@ -63,6 +63,8 @@ export interface SeasonRow {
   jersey_number: string | null;
   created_at: string;
   updated_at: string;
+  /** Set when a started Season is removed: every phone hides it, and its row stays (ADR 0006). */
+  removed?: boolean;
 }
 
 export const TILE_EVENT_TYPES = ['reb_off', 'reb_def', 'assist', 'steal', 'block', 'turnover', 'foul'] as const;

@@ -22,7 +22,7 @@ import { createPhoneAccount } from './phoneAccount';
 import { battingRates, fold, type Base, type Batting, type Baserunning, type Counts, type Fold, type PitchCount, type Scores, type ShotSpot, type Shift, type Undoable } from './eventLog';
 import { HALF_COURT } from './court';
 import { backlogProblem, eventsFromTotals, isRealDay, NO_FIELDS } from './totals';
-import { gameLineText, initials, signed } from './words';
+import { gameLineText, initials, seasonLabel, signed } from './words';
 
 export type { TileEventType };
 export type { Base, Batting, Baserunning, Counts, PitchCount, Scores, Shift, StrikeKind, UndoableType } from './eventLog';
@@ -101,12 +101,18 @@ const NOT_SYNCED = 'Not everything on this Athlete has synced yet';
 export const SIGN_OUT_REFUSED = 'Could not sign out. Wait for everything to sync and check the connection, then try again.';
 /** What starting a Season says when it is refused: the sport already has one on that start date. */
 export const SEASON_REFUSED = 'Could not start the Season. This sport already has one starting on that date.';
+/** What editing a Season says when it is refused: another Season of the sport already starts on that date. */
+export const SEASON_EDIT_REFUSED = 'Could not save the Season. This sport already has one starting on that date.';
 /** What starting a Season says when its start date is not a real day, YYYY-MM-DD. */
 export const SEASON_NEEDS_DATE = 'A Season needs a start date';
 /** What starting a Season says when the Athlete is not on this Phone. */
 export const ATHLETE_NOT_HELD = 'This Athlete is not on this Phone';
 /** The reasons starting a Season is refused, each a sentence the form shows as it is. */
 export const SEASON_REFUSALS: readonly string[] = [SEASON_REFUSED, SEASON_NEEDS_DATE, ATHLETE_NOT_HELD];
+/** What editing a Season says when it is the first Season, or was removed. */
+export const SEASON_NOT_STARTED = 'Only a started Season can be edited';
+/** The reasons editing a Season is refused, each a sentence the form shows as it is. */
+export const SEASON_EDIT_REFUSALS: readonly string[] = [SEASON_EDIT_REFUSED, SEASON_NEEDS_DATE, SEASON_NOT_STARTED];
 export interface LiveGame extends Counts {
   id: string;
   sport: GameRow['sport'];
@@ -190,6 +196,21 @@ export type Season = ({ sport: 'basketball'; line: Line } | { sport: 'softball' 
 export interface GameFeed {
   seasons: Season[];
   games: FeedGame[];
+}
+
+/** One row of Edit Athlete's Seasons list (ADR 0011). */
+export interface SeasonEntry {
+  /** The started Season's id; absent for the first Season, which cannot be edited or removed. */
+  id?: string;
+  sport: GameRow['sport'];
+  /** The day a started Season starts; absent for the first Season. */
+  startDate?: string;
+  /** The day the next Season of the sport starts; absent for the newest. */
+  endDate?: string;
+  /** The number worn in it: a started Season's own, or the Athlete's own for the first Season. */
+  number: string | null;
+  /** Its label from its dates (seasonLabel). */
+  label: string;
 }
 
 /** The hashtag a Game's copy text ends with, by sport (GLOSSARY: Game). */
@@ -292,7 +313,7 @@ const athleteOf = (row: AthleteRow): AthleteRow => pick(row, ['id', 'owner_id', 
 const gameOf = (row: GameRow): GameRow =>
   pick(row, ['id', 'athlete_id', 'sport', 'period_format', 'opponent_name', 'game_date', 'created_at', 'updated_at', 'recorded_by', 'totals', 'removed', 'three_pointers']);
 const seasonOf = (row: SeasonRow): SeasonRow =>
-  pick(row, ['id', 'athlete_id', 'sport', 'start_date', 'jersey_number', 'created_at', 'updated_at']);
+  pick(row, ['id', 'athlete_id', 'sport', 'start_date', 'jersey_number', 'created_at', 'updated_at', 'removed']);
 const eventOf = (row: EventRow): EventRow =>
   pick(row, [
     'id', 'game_id', 'seq', 'client_ts', 'period', 'type', 'retracts_id', 'court_x', 'court_y', 'shot_value', 'made', 'team_score', 'opponent_score', 'outcome', 'rbi', 'pitch', 'base', 'stolen',
@@ -304,11 +325,14 @@ const lacking = <T>(rows: T[], held: (T | undefined)[]): T[] => rows.filter((_, 
 const later = (row: { updated_at: string }, held?: { updated_at: string }) =>
   !held || Date.parse(row.updated_at) > Date.parse(held.updated_at);
 
+// the order a sport's started Seasons sort in, oldest first: by start date, then the row made earlier, then id
+const bySeasonOrder = (a: SeasonRow, b: SeasonRow) => a.start_date.localeCompare(b.start_date) || a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id);
+
 /** The started Season a date falls in: the sport's Season with the latest start date on or before it; undefined is the first Season, which has no row (ADR 0011). Two Seasons on one start date (two Phones offline) both stand, and the one made later takes the Games. */
 const seasonOn = (seasons: SeasonRow[], sport: GameRow['sport'], date: string): SeasonRow | undefined =>
   seasons
     .filter((s) => s.sport === sport && s.start_date <= date)
-    .sort((a, b) => a.start_date.localeCompare(b.start_date) || a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))
+    .sort(bySeasonOrder)
     .at(-1);
 
 /** A Member as the Owner's list shows it: named by its sign-in email, or by when it joined when none was recorded. */
@@ -410,6 +434,8 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
       .filter((g) => !g.removed)
       .reverse()
       .sort((a, b) => b.game_date.localeCompare(a.game_date));
+  // the Athlete's started Seasons; a removed one is hidden on every Phone, as a Removed Game is (ADR 0006)
+  const seasonsOf = async (athleteId: string) => (await store.seasons.where('athlete_id').equals(athleteId).toArray()).filter((s) => !s.removed);
   // Every write queues its row for upload in the same transaction (ADR 0001), then tries to upload. The Game table is always in scope, since append reads the Game (ADR 0005).
   const write = async <T>(tables: Table[], scope: () => Promise<T>): Promise<T> => {
     const result = await store.transaction('rw', [...new Set([...tables, store.games, store.outbox])], scope);
@@ -715,7 +741,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
     const live = await liveGame(game.id);
     const final = live?.final;
     if (!live || !final) return undefined;
-    const seasons = seasonRows ?? (await store.seasons.where('athlete_id').equals(game.athlete_id).toArray());
+    const seasons = seasonRows ?? (await seasonsOf(game.athlete_id));
     return {
       live,
       row: {
@@ -826,16 +852,41 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
       await write([store.seasons, store.athletes], async () => {
         // an Athlete dropped while the form was open is not on this Phone: its Season would be refused by the server for ever and block the Outbox
         if (!(await store.athletes.get(athleteId))) throw new Error(ATHLETE_NOT_HELD);
-        const taken = await store.seasons
-          .where('athlete_id')
-          .equals(athleteId)
-          .and((s) => s.sport === sport && s.start_date === startDate)
-          .count();
-        if (taken > 0) throw new Error(SEASON_REFUSED);
-        await store.seasons.add({ id, athlete_id: athleteId, sport, start_date: startDate, jersey_number: jerseyNumber.trim() || null, created_at: ts, updated_at: ts });
+        const taken = (await seasonsOf(athleteId)).some((s) => s.sport === sport && s.start_date === startDate);
+        if (taken) throw new Error(SEASON_REFUSED);
+        // removed is written too, so a later removal or edit from another Phone is compared with this row on the server (ADR 0001)
+        await store.seasons.add({ id, athlete_id: athleteId, sport, start_date: startDate, jersey_number: jerseyNumber.trim() || null, removed: false, created_at: ts, updated_at: ts });
         await queue('seasons', id);
       });
       return id;
+    },
+
+    /** Edits a started Season's start date and number; its sport stays. Any Phone holding the Athlete may edit one. Refused, with no row written, for a move onto a date another Season of the sport already starts on (ADR 0011); an edit that keeps its date saves, even beside a twin, and an edit later than a removal brings the Season back, as the latest edit wins (ADR 0001). */
+    async editSeason({ id, startDate, jerseyNumber }: { id: string; startDate: string; jerseyNumber: string }): Promise<void> {
+      // the pattern alone lets 2026-02-31 through, so the day must be a real one too
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !isRealDay(startDate)) throw new Error(SEASON_NEEDS_DATE);
+      // the check and the update share one transaction, as startSeason's do
+      await write([store.seasons], async () => {
+        const season = await store.seasons.get(id);
+        if (!season || season.removed) throw new Error(SEASON_NOT_STARTED);
+        // only a move onto another Season's date is refused: a Season that keeps its date saves, even beside a twin from another Phone
+        const moved = startDate !== season.start_date;
+        const taken = moved && (await seasonsOf(season.athlete_id)).some((s) => s.id !== id && s.sport === season.sport && s.start_date === startDate);
+        if (taken) throw new Error(SEASON_EDIT_REFUSED);
+        // removed is written as false: this edit is the Season's latest word, so it brings back a removal it is later than
+        await store.seasons.update(id, { start_date: startDate, jersey_number: jerseyNumber.trim() || null, removed: false, updated_at: now() });
+        await queue('seasons', id);
+      });
+    },
+
+    /** Removes a started Season from every phone: a Season edit that hides it, its row kept on the server (ADR 0006). Its Games fall back into the Season before it. Any Phone holding the Athlete may remove one. */
+    async removeSeason(id: string): Promise<void> {
+      await write([store.seasons], async () => {
+        const season = await store.seasons.get(id);
+        if (!season || season.removed) throw new Error('Only a started Season can be removed');
+        await store.seasons.update(id, { removed: true, updated_at: now() });
+        await queue('seasons', id);
+      });
     },
 
     /** A Backlogged Game: a Game entered after it was played, from its Totals, with no Events (ADR 0005). Refused, with no row written, for an entry backlogProblem names. */
@@ -1009,7 +1060,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
     /** The Season form's prefill: today, and each sport's last number, a future Season's included (ADR 0011). Live. */
     async seasonSetup(athleteId: string): Promise<SeasonSetup> {
       const athlete = await store.athletes.get(athleteId);
-      const seasonRows = await store.seasons.where('athlete_id').equals(athleteId).toArray();
+      const seasonRows = await seasonsOf(athleteId);
       // the far-future date reaches every Season, so its current one is the latest start date
       const lastNumber = (sport: GameRow['sport']) => {
         const last = seasonOn(seasonRows, sport, '9999-12-31');
@@ -1019,6 +1070,27 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
         startDate: localDate(clock()),
         numbers: { basketball: lastNumber('basketball'), softball: lastNumber('softball'), baseball: lastNumber('baseball') },
       };
+    },
+
+    /** Edit Athlete's Seasons list: each sport's started Seasons newest first, then its first Season, each with its number and label (ADR 0011). Live. */
+    async seasons(athleteId: string): Promise<SeasonEntry[]> {
+      const today = localDate(clock());
+      const athlete = await store.athletes.get(athleteId);
+      const rows = await seasonsOf(athleteId);
+      const games = await store.games.where('athlete_id').equals(athleteId).toArray();
+      return (['basketball', 'softball', 'baseball'] as const).flatMap((sport) => {
+        if (!rows.some((s) => s.sport === sport) && !games.some((g) => g.sport === sport && !g.removed)) return [];
+        // newest first; each Season ends where the next newer one starts
+        const started = rows.filter((s) => s.sport === sport).sort((a, b) => bySeasonOrder(b, a));
+        const entries: SeasonEntry[] = started.map((season, i) => {
+          const startDate = season.start_date;
+          const endDate = started[i - 1]?.start_date;
+          return { id: season.id, sport, startDate, endDate, number: season.jersey_number, label: seasonLabel({ startDate, endDate }, today) };
+        });
+        // the first Season runs up to the oldest started one, and has no row of its own
+        const endDate = started.at(-1)?.start_date;
+        return [...entries, { sport, endDate, number: athlete?.jersey_number ?? null, label: seasonLabel({ endDate }, today) }];
+      });
     },
 
     async switchAthlete(athleteId: string): Promise<void> {
@@ -1068,7 +1140,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
       const received = await store.settings.bulkGet(unclosed.map((game) => RECEIVED + game.id));
       const liveGameId = unclosed.find((game, i) => !received[i] && recorderOf(game, athlete.owner_id) === session)?.id;
       // each sport's number: its current Season's, else the Athlete's own while the current Season is the first (ADR 0011)
-      const seasonRows = await store.seasons.where('athlete_id').equals(athlete.id).toArray();
+      const seasonRows = await seasonsOf(athlete.id);
       const today = localDate(clock());
       const numberOf = (sport: GameRow['sport']) => {
         const current = seasonOn(seasonRows, sport, today);
@@ -1103,7 +1175,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
     async gameFeed(athleteId: string): Promise<GameFeed> {
       // shortcut: reads every Game's Events on each feed read, fine for one Athlete's season; upgrade with a stored season line when the feed reads slow
       const today = localDate(clock());
-      const seasonRows = await store.seasons.where('athlete_id').equals(athleteId).toArray();
+      const seasonRows = await seasonsOf(athleteId);
       const rows = await gamesNewestFirst(athleteId);
       const finished = (await Promise.all(rows.map((row) => finishedGame(row, today, seasonRows)))).flatMap((f) => (f ? [f] : []));
       const games = finished.map(({ row }) => row);

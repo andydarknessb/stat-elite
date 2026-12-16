@@ -5,6 +5,7 @@ import {
   movesFrom,
   zoneOf,
   SCORE_MAX,
+  SEASON_EDIT_REFUSALS,
   SEASON_REFUSALS,
   SIGN_OUT_REFUSED,
   type AppCore,
@@ -21,6 +22,7 @@ import {
   type Member,
   type Scores,
   type Season,
+  type SeasonEntry,
   type SeasonSetup,
   type TileEventType,
 } from './core/appCore';
@@ -546,7 +548,8 @@ function AthleteForm({ athlete, onDone }: { athlete?: AthleteFields; onDone?: ()
   const [name, setName] = useState(athlete?.name ?? '');
   const [number, setNumber] = useState(athlete?.jerseyNumber ?? '');
   const [photo, setPhoto] = useState<File>();
-  const [startingSeason, setStartingSeason] = useState(false);
+  // the Season form open over this one: 'new' for a new Season, or the started Season being edited
+  const [seasonForm, setSeasonForm] = useState<'new' | SeasonEntry>();
   const { run, alert } = useCommand();
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -562,8 +565,17 @@ function AthleteForm({ athlete, onDone }: { athlete?: AthleteFields; onDone?: ()
     );
   };
   // ahead of the form: Cancel on the Season form returns here with the typed name and number still in this component's state
-  if (startingSeason && athlete) {
-    return <SeasonForm athleteId={athlete.id} onDone={() => onDone?.()} onCancel={() => setStartingSeason(false)} />;
+  if (seasonForm && athlete) {
+    const editing = seasonForm === 'new' ? undefined : seasonForm;
+    // a new Season's Save returns to Home; an edit's Save returns here, as Cancel does, so the Seasons list shows the change
+    return (
+      <SeasonForm
+        athleteId={athlete.id}
+        season={editing}
+        onDone={() => (editing ? setSeasonForm(undefined) : onDone?.())}
+        onCancel={() => setSeasonForm(undefined)}
+      />
+    );
   }
   return (
     <main>
@@ -577,21 +589,32 @@ function AthleteForm({ athlete, onDone }: { athlete?: AthleteFields; onDone?: ()
           Number
           <input value={number} onChange={(e) => setNumber(e.target.value)} inputMode="numeric" autoComplete="off" />
         </label>
+        {/* the saved number, not the one typed: a new number takes effect with a new Season */}
+        {athlete?.jerseyNumber && <p className="quiet">{`New number this season? Start a new Season below and old Games keep #${athlete.jerseyNumber}`}</p>}
         <label>
           Photo (optional)
           <input type="file" accept="image/*" onChange={(e) => setPhoto(e.target.files?.[0])} />
         </label>
         {athlete && (
-          // the Photo field unmounts with this form, so a photo still in state would save without showing: clear it
-          <button
-            type="button"
-            onClick={() => {
-              setPhoto(undefined);
-              setStartingSeason(true);
-            }}
-          >
-            Start a new Season
-          </button>
+          <>
+            {/* the Photo field unmounts with this form, so a photo still in state would save without showing: opening a Season form clears it */}
+            <SeasonsList
+              athleteId={athlete.id}
+              onEdit={(season) => {
+                setPhoto(undefined);
+                setSeasonForm(season);
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                setPhoto(undefined);
+                setSeasonForm('new');
+              }}
+            >
+              Start a new Season
+            </button>
+          </>
         )}
         {/* above the buttons: a tap on the button scrolls it into view, and an alert below it can land off the bottom edge */}
         {alert && <p role="alert">{alert}</p>}
@@ -606,23 +629,34 @@ function AthleteForm({ athlete, onDone }: { athlete?: AthleteFields; onDone?: ()
   );
 }
 
-/** Start a new Season (ADR 0011): the Season form, reached from Edit Athlete. Saving it returns to Home, and Cancel to Edit Athlete. */
-function SeasonForm({ athleteId, onDone, onCancel }: { athleteId: string; onDone: () => void; onCancel: () => void }) {
+/** Start a new Season (ADR 0011), or edit a started one when given: the Season form, reached from Edit Athlete. */
+function SeasonForm({ athleteId, season, onDone, onCancel }: { athleteId: string; season?: SeasonEntry; onDone: () => void; onCancel: () => void }) {
   const setup = useLive((live) => live.seasonSetup(athleteId), [athleteId]);
   if (!setup) return null;
-  return <SeasonFields athleteId={athleteId} setup={setup} onDone={onDone} onCancel={onCancel} />;
+  return <SeasonFields athleteId={athleteId} season={season} setup={setup} onDone={onDone} onCancel={onCancel} />;
 }
 
-/** The fields hold what the user types from the first render on. Changing the Sport refills the number with that sport's last one. */
-function SeasonFields({ athleteId, setup, onDone, onCancel }: { athleteId: string; setup: SeasonSetup; onDone: () => void; onCancel: () => void }) {
-  const [sport, setSport] = useState<GameFormat['sport']>('basketball');
-  const [startDate, setStartDate] = useState(setup.startDate);
-  const [number, setNumber] = useState(setup.numbers.basketball);
+/** The fields hold what the user types from the first render on. Changing the Sport refills the number with that sport's last one. An edit shows the Season's own sport, date and number, and its Sport stays. */
+function SeasonFields({ athleteId, season, setup, onDone, onCancel }: { athleteId: string; season?: SeasonEntry; setup: SeasonSetup; onDone: () => void; onCancel: () => void }) {
+  const [sport, setSport] = useState<GameFormat['sport']>(season?.sport ?? 'basketball');
+  const [startDate, setStartDate] = useState(season?.startDate ?? setup.startDate);
+  const [number, setNumber] = useState(season ? (season.number ?? '') : setup.numbers.basketball);
   const { run, alert } = useCommand();
   const [refusal, setRefusal] = useState<string>();
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (startDate === '') return;
+    // a started Season always has an id; the first Season has no form to edit it in
+    if (season?.id) {
+      const id = season.id;
+      run((core) => core.editSeason({ id, startDate, jerseyNumber: number }), {
+        block: true,
+        // the same rule as the start path: App Core's sentence when it names the refusal, else the seam's default
+        onRefused: (error) => setRefusal(error instanceof Error && SEASON_EDIT_REFUSALS.includes(error.message) ? error.message : undefined),
+        onDone: () => onDone(),
+      });
+      return;
+    }
     // a second tap before the Season is saved would start a second one: run's block refuses it
     run((core) => core.startSeason({ athleteId, sport, startDate, jerseyNumber: number }), {
       block: true,
@@ -633,12 +667,13 @@ function SeasonFields({ athleteId, setup, onDone, onCancel }: { athleteId: strin
   };
   return (
     <main>
-      <h1>Start a new Season</h1>
+      <h1>{season ? 'Edit Season' : 'Start a new Season'}</h1>
       <form onSubmit={submit}>
         <label>
           Sport
           <select
             value={sport}
+            disabled={season !== undefined}
             onChange={(e) => {
               const next = e.target.value as GameFormat['sport'];
               setSport(next);
@@ -667,6 +702,70 @@ function SeasonFields({ athleteId, setup, onDone, onCancel }: { athleteId: strin
         </button>
       </form>
     </main>
+  );
+}
+
+/** Edit Athlete's Seasons: each sport's started Seasons newest first, then its first Season. A started one is edited (through onEdit) or removed after its confirm card; the first has neither. */
+function SeasonsList({ athleteId, onEdit }: { athleteId: string; onEdit: (season: SeasonEntry) => void }) {
+  // optional: Edit Athlete renders without the list, so a refused read leaves the form up
+  const seasons = useLive((live) => live.seasons(athleteId), [athleteId], { optional: true });
+  // nothing is removed until the confirm card's button is tapped, as Members' Remove asks first (#205)
+  const [removing, setRemoving] = useState<{ id: string; name: string }>();
+  if (!seasons?.length) return null;
+  // the card shows only while its Season is still listed: another Phone may have removed it, and a card for a gone Season would only refuse
+  const open = removing && seasons.some((season) => season.id === removing.id) ? removing : undefined;
+  return (
+    <section aria-label="Seasons">
+      <h2>Seasons</h2>
+      <ul className="season-list">
+        {seasons.map((season) => {
+          const name = `${SPORT_LABELS[season.sport]} ${season.label}`;
+          const id = season.id;
+          return (
+            <li key={id ?? `first-${season.sport}`} className="season-row">
+              <span>{name}</span>
+              <span>{season.number ? `#${season.number}` : 'No number'}</span>
+              {id && (
+                <>
+                  <button type="button" aria-label={`Edit ${name}`} onClick={() => onEdit(season)}>
+                    Edit
+                  </button>
+                  <button type="button" aria-label={`Remove ${name}`} onClick={() => setRemoving({ id, name })}>
+                    Remove
+                  </button>
+                </>
+              )}
+              {/* the card opens in its own row, so the row whose Remove was tapped is on screen with it */}
+              {open && open.id === id && (
+                <RemoveSeasonCard season={open} onDone={() => setRemoving(undefined)} onCancel={() => setRemoving(undefined)} />
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+/** The confirm card for one Season's Remove, opened in that Season's row as Members' Remove card asks first. Its own blocked command: a second tap before the card closes is refused, not run twice, and nothing carries over to another Season. */
+function RemoveSeasonCard({ season, onDone, onCancel }: { season: { id: string; name: string }; onDone: () => void; onCancel: () => void }) {
+  const { run, alert } = useCommand();
+  const card = useRef<HTMLElement>(null);
+  // once, when the card opens: focus scrolls a row that is partly off screen into view, and lands a keyboard or screen-reader user on the card
+  useEffect(() => {
+    card.current?.focus();
+  }, []);
+  return (
+    <section ref={card} tabIndex={-1} aria-label={`Remove ${season.name}?`} className="card">
+      <p>{`Remove ${season.name}? Its Games go back into the Season before it.`}</p>
+      <button type="button" onClick={() => run((core) => core.removeSeason(season.id), { block: true, onDone })}>
+        Remove Season
+      </button>
+      <button type="button" onClick={onCancel}>
+        Keep Season
+      </button>
+      {alert && <p role="alert">{alert}</p>}
+    </section>
   );
 }
 
