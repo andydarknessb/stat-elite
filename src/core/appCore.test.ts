@@ -3,7 +3,7 @@ import Dexie, { liveQuery } from 'dexie';
 import { AuthApiError, AuthRetryableFetchError } from '@supabase/supabase-js';
 import { expect, test, vi } from 'vitest';
 import type { CommandCore, LiveReads } from '../screenSeam';
-import { arcPreset, createAppCore, periodLabel, SEASON_EDIT_REFUSED, SEASON_REFUSED, type Base, type BacklogEntry, type GameFeed, type GameFormat } from './appCore';
+import { arcPreset, createAppCore, periodLabel, SEASON_EDIT_REFUSED, SEASON_NEEDS_DATE, SEASON_REFUSED, type Base, type BacklogEntry, type GameFeed, type GameFormat } from './appCore';
 import { HALF_COURT } from './court';
 import { backlogProblem } from './totals';
 import { gameLineText } from './words';
@@ -4703,6 +4703,16 @@ test('a second Season in the same sport on the same start date is refused, and t
 
   await expect(core.startSeason({ athleteId, sport: 'basketball', startDate: '', jerseyNumber: '9' })).rejects.toThrow('A Season needs a start date');
   expect(await inspect.seasons.count()).toBe(2);
+
+  // a date the pattern passes but Postgres refuses is refused too, and nothing is queued for it
+  const queued = await inspect.outbox.count();
+  await expect(core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-02-31', jerseyNumber: '9' })).rejects.toThrow(SEASON_NEEDS_DATE);
+  await expect(core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-13-01', jerseyNumber: '9' })).rejects.toThrow(SEASON_NEEDS_DATE);
+  expect(await inspect.seasons.count()).toBe(2);
+  expect(await inspect.outbox.count()).toBe(queued);
+  // 2028 is a leap year, so its 29th of February is a real day
+  await expect(core.startSeason({ athleteId, sport: 'basketball', startDate: '2028-02-29', jerseyNumber: '9' })).resolves.toEqual(expect.any(String));
+  expect(await inspect.seasons.count()).toBe(3);
 });
 
 test('an Athlete with no Game and a started Season has a zero season for that sport', async () => {

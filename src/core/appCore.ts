@@ -21,7 +21,7 @@ import { RowRefused, type MemberRow, type Server, type SyncedTable, type UploadR
 import { createPhoneAccount } from './phoneAccount';
 import { battingRates, fold, type Base, type Batting, type Baserunning, type Counts, type Fold, type PitchCount, type Scores, type ShotSpot, type Shift, type Undoable } from './eventLog';
 import { HALF_COURT } from './court';
-import { backlogProblem, eventsFromTotals, NO_FIELDS } from './totals';
+import { backlogProblem, eventsFromTotals, isRealDay, NO_FIELDS } from './totals';
 import { gameLineText, initials, seasonLabel, signed } from './words';
 
 export type { TileEventType };
@@ -103,6 +103,12 @@ export const SIGN_OUT_REFUSED = 'Could not sign out. Wait for everything to sync
 export const SEASON_REFUSED = 'Could not start the Season. This sport already has one starting on that date.';
 /** What editing a Season says when it is refused: another Season of the sport already starts on that date. */
 export const SEASON_EDIT_REFUSED = 'Could not save the Season. This sport already has one starting on that date.';
+/** What starting a Season says when its start date is not a real day, YYYY-MM-DD. */
+export const SEASON_NEEDS_DATE = 'A Season needs a start date';
+/** What starting a Season says when the Athlete is not on this Phone. */
+export const ATHLETE_NOT_HELD = 'This Athlete is not on this Phone';
+/** The reasons starting a Season is refused, each a sentence the form shows as it is. */
+export const SEASON_REFUSALS: readonly string[] = [SEASON_REFUSED, SEASON_NEEDS_DATE, ATHLETE_NOT_HELD];
 export interface LiveGame extends Counts {
   id: string;
   sport: GameRow['sport'];
@@ -827,20 +833,21 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
       return id;
     },
 
-    /** Starts a Season: its sport, start date and number, for the Athlete. Any Phone holding the Athlete may start one, and a future start date is allowed: the Season before it stays current until then (ADR 0011). Refused, with no row written, for an Athlete this Phone does not hold, and for a sport that already has one on that date. */
+    /** Starts a Season: its sport, start date and number, for the Athlete. Any Phone holding the Athlete may start one, and a future start date is allowed: the Season before it stays current until then (ADR 0011). Refused, with no row written, for a start date that is not a real day, an Athlete this Phone does not hold, and a sport that already has one on that date. */
     async startSeason({
       athleteId,
       sport,
       startDate,
       jerseyNumber,
     }: { athleteId: string; sport: GameRow['sport']; startDate: string; jerseyNumber: string }): Promise<string> {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate)) throw new Error('A Season needs a start date');
+      // the pattern alone lets 2026-02-31 through, which Postgres refuses for ever, so the day must be a real one too
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !isRealDay(startDate)) throw new Error(SEASON_NEEDS_DATE);
       const id = crypto.randomUUID();
       const ts = now();
       // the check and the add share one transaction, so two quick taps cannot both pass the check
       await write([store.seasons, store.athletes], async () => {
         // an Athlete dropped while the form was open is not on this Phone: its Season would be refused by the server for ever and block the Outbox
-        if (!(await store.athletes.get(athleteId))) throw new Error('This Athlete is not on this Phone');
+        if (!(await store.athletes.get(athleteId))) throw new Error(ATHLETE_NOT_HELD);
         const taken = (await seasonsOf(athleteId)).some((s) => s.sport === sport && s.start_date === startDate);
         if (taken) throw new Error(SEASON_REFUSED);
         await store.seasons.add({ id, athlete_id: athleteId, sport, start_date: startDate, jersey_number: jerseyNumber.trim() || null, created_at: ts, updated_at: ts });
