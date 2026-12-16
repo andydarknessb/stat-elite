@@ -102,7 +102,7 @@ const countsIn = (sport: GameRow['sport'], totals: GameTotals): unknown[] => {
 const readCount = (n: unknown): number => (typeof n === 'number' && n > 0 ? Math.min(Math.floor(n), 999) : 0);
 
 // a real calendar day from 1900 on: the date must survive a round trip, so 2026-02-31 and 0000-00-00 fail (Postgres refuses both)
-const isRealDay = (day: string): boolean => {
+export const isRealDay = (day: string): boolean => {
   const [year, month, date] = day.split('-').map(Number);
   return day >= '1900-01-01' && new Date(Date.UTC(year, month - 1, date)).toISOString().startsWith(day);
 };
