@@ -20,6 +20,7 @@ M1 to M5 are built, and no family is on it yet. `docs/plan.md` lists what stands
 - `src/core/totals.ts`: a Backlogged Game's Totals: each sport's count fields, the form's text round trip and whole-number rule, `backlogProblem`, and the Totals as Events (`eventsFromTotals`); `src/core/totals.test.ts` tests them.
 - `src/core/words.ts`: the labels and pure format helpers the screens show (`TILE_LABELS`, `undoLabel`, `rateText`, `fateLine`, `initials`) and the stat-line words (`signed`, `gameLineText`); `src/core/words.test.ts` tests them by table.
 - `src/core/phoneAccount.ts`: the phone's sign-in, read as `phoneAccount()` (signed out, first download, signed in, or session ended): the Remembered Account, the ended-Session flag and the download markers. App Core reaches them only through this module.
+- `src/core/otherPhones.ts`: what a Phone knows about other Phones: the five `settings` markers (an Athlete another Account shared, a Game another Phone records, an Athlete this Account was removed from, the Members an Owner's Phone last saw, a Member it saw leave) and the Recording Phone check. App Core reaches them only through this module.
 - `src/core/server.ts`: the server App Core syncs with: Supabase in a deployed build, an in-memory stand-in on localhost.
 - `supabase/migrations/`: the Supabase migration files; the first, `20261031000000_init.sql`, creates the schema.
 - `docs/agents/`: how the agent skills use the issue tracker, the triage labels and the domain docs, and the brief-writing rules in `agent-briefs.md`.

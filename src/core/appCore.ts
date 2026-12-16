@@ -19,6 +19,7 @@ import {
 } from './store';
 import { RowRefused, type MemberRow, type Server, type SyncedTable, type UploadRow } from './server';
 import { createPhoneAccount } from './phoneAccount';
+import { createOtherPhones, type GoneMember } from './otherPhones';
 import { battingRates, fold, type Base, type Batting, type Baserunning, type Counts, type Fold, type PitchCount, type Scores, type ShotSpot, type Shift, type Undoable } from './eventLog';
 import { HALF_COURT } from './court';
 import { backlogProblem, eventsFromTotals, isRealDay, NO_FIELDS } from './totals';
@@ -82,18 +83,6 @@ const BUTTON_SIZE = 'buttonSize';
 const FIELD_MODE = 'fieldMode';
 // A photo is stored as its bytes (#217); a row a Phone stored before that holds the Blob itself
 const photoOf = (row?: AthletePhotoRow): Blob | undefined => row?.photo ?? (row?.bytes && new Blob([row.bytes], { type: row.type }));
-/** Settings key prefix, one per Athlete another account owns and shared with this phone (ADR 0004). */
-const SHARED = 'shared:';
-/** Settings key prefix, one per Game this phone first received by download: another phone records it (ADR 0009). */
-const RECEIVED = 'received:';
-/** Settings key prefix, one per Athlete the Owner removed this account from, valued with its name: the line the phone shows until its OK (ADR 0004). */
-const REMOVED = 'removed:';
-/** Settings key prefix, one per Athlete this Owner's phone holds the Members of, valued with their ids and labels as the phone last saw them (ADR 0004). */
-const MEMBERS = 'members:';
-/** Settings key prefix, one per Member this Owner's phone saw leave an Athlete: the line it shows until its OK (ADR 0004). */
-const GONE = 'gone:';
-type KeptMember = { id: string; label: string };
-const goneKey = (athleteId: string, memberId: string) => `${GONE}${athleteId} ${memberId}`;
 /** Settings key: the seq of the row the server last refused. Home's Refused Row notice reads it while that row still waits (#208, #237). */
 const REFUSED_ROW = 'refusedRow';
 const NOT_SYNCED = 'Not everything on this Athlete has synced yet';
@@ -351,8 +340,7 @@ const labelled = (member: MemberRow): Member => ({
   label: member.email ?? `Joined ${new Date(member.joined_at).toLocaleDateString()}`,
 });
 
-/** A Member an Owner's phone saw leave one of its Athletes, named for the line that says so (ADR 0004). */
-export type GoneMember = { athleteId: string; memberId: string; label: string; athleteName: string };
+export type { GoneMember } from './otherPhones';
 
 /** What deleting the account does to one Athlete the phone holds (ADR 0004): it passes to its first Member, is deleted with its Games, or this account leaves it. A Phone whose Session the server ended only clears itself: 'removed'. */
 export type AthleteFate =
@@ -461,7 +449,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
   function append(gameId: string, decide: (log: Fold) => Fields | undefined, { undo = false } = {}): Promise<EventRow | undefined> {
     return write([store.events, store.settings], async () => {
       if ((await store.games.get(gameId))?.totals) throw new Error('A Backlogged Game has no Events');
-      if (await store.settings.get(RECEIVED + gameId)) throw new Error('This Game is recorded on another Phone');
+      await others.refuseIfRecordedElsewhere(gameId);
       const events = await gameEvents(gameId).toArray();
       const log = fold(events, now());
       if (log.ended && !(undo && log.undoable?.type === 'game_end')) throw new Error('This Game has ended');
@@ -510,11 +498,12 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
     await store.seasons.where('athlete_id').anyOf(ids).delete();
     await store.athletePhotos.bulkDelete(ids);
     await store.athletes.bulkDelete(ids);
-    await store.settings.bulkDelete([...ids.map((id) => SHARED + id), ...ids.map((id) => MEMBERS + id), ...[...gone].map((id) => RECEIVED + id)]);
-    for (const id of ids) await store.settings.where('key').startsWith(GONE + id + ' ').delete();
+    await others.forgetAthletes(ids, [...gone]);
   };
   // the phone's sign-in: the Remembered Account, the ended-Session flag and the download markers (#172)
   const phone = createPhoneAccount(store, server);
+  // what this phone knows about other phones: the five markers and an Owner's Members bookkeeping (#304)
+  const others = createOtherPhones(store);
   // clears every table on this phone, as a sign-out or a deletion leaves it
   const clearPhone = () => store.transaction('rw', store.tables, () => Promise.all(store.tables.map((table) => table.clear())));
   // uploads one queued row as it is now; false when the server does not take it, and the row stays queued.
@@ -565,19 +554,6 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
     if (opening) await store.settings.put({ key: SELECTED_ATHLETE, value: opening });
   };
 
-  // an Owner's phone keeps each Athlete's Members as it last saw them: a kept one this read lacks is gone, and its line waits for OK (ADR 0004)
-  const keepMembers = async (athlete: AthleteRow, members: MemberRow[]) => {
-    // a Member listed again is no Member gone: its line, if it still waits for OK, goes
-    await store.settings.bulkDelete(members.map((m) => goneKey(athlete.id, m.member_id)));
-    const kept = (await store.settings.get(MEMBERS + athlete.id))?.value;
-    for (const { id, label } of kept ? (JSON.parse(kept) as KeptMember[]) : []) {
-      if (members.some((m) => m.member_id === id)) continue;
-      const value = { athleteId: athlete.id, memberId: id, label, athleteName: athlete.name };
-      await store.settings.put({ key: goneKey(athlete.id, id), value: JSON.stringify(value) });
-    }
-    await store.settings.put({ key: MEMBERS + athlete.id, value: JSON.stringify(members.map((m) => ({ id: m.member_id, label: labelled(m).label }))) });
-  };
-
   // Brings the account's rows down: Athletes, Games and Seasons the phone lacks or holds an older edit of, Events it lacks.
   // Fetched before the transaction, since Dexie cannot span the network. Nothing here is queued for upload.
   // `leaving` is the Athlete a Member's own Leave drops: its drop records no removal.
@@ -606,25 +582,18 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
     await store.transaction('rw', phoneRows, async () => {
       // a shared Athlete the server no longer sends was shared with this phone, so its Owner removed this account or it left (ADR 0004).
       // An Athlete this phone made is never marked, so a sign-in as another account cannot delete its unsynced rows.
-      // a marker names the account that downloaded the Athlete, so only that account's sign-in drops it; one still holding 'shared' is from before, and counts as this account's
       const sent = new Set(athletes.map((a) => a.id));
-      const departed =
-        me === undefined
-          ? []
-          : (await store.settings.where('key').startsWith(SHARED).toArray())
-              .filter(({ value }) => value === me || value === 'shared')
-              .map(({ key }) => key.slice(SHARED.length))
-              .filter((id) => !sent.has(id));
+      const departed = me === undefined ? [] : (await others.sharedAthletes(me)).filter((id) => !sent.has(id));
       if (departed.length > 0) {
         const dropped = (await store.athletes.bulkGet(departed)).filter((a): a is AthleteRow => a !== undefined);
         await dropAthletes(departed);
-        await store.settings.bulkPut(dropped.filter((a) => a.id !== leaving).map((a) => ({ key: REMOVED + a.id, value: a.name })));
+        await others.markRemoved(dropped.filter((a) => a.id !== leaving));
       }
       // an Athlete the server sends again is not removed any more, so a line still waiting for its OK goes
-      await store.settings.bulkDelete(athletes.map((a) => REMOVED + a.id));
+      await others.clearRemoved(athletes.map((a) => a.id));
       if (me !== undefined) {
-        await store.settings.bulkPut(athletes.filter((a) => a.owner_id !== me).map((a) => ({ key: SHARED + a.id, value: me })));
-        for (const { athlete, members } of memberReads) if (members) await keepMembers(athlete, members);
+        await others.markShared(athletes.filter((a) => a.owner_id !== me).map((a) => a.id), me);
+        for (const { athlete, members } of memberReads) if (members) await others.keepMembers(athlete, members.map(labelled));
       }
       const athleteRows = athletes.map(athleteOf);
       const athleteHeld = await store.athletes.bulkGet(athleteRows.map((r) => r.id));
@@ -637,7 +606,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
       const gameRows = games.map(gameOf);
       const gameHeld = await store.games.bulkGet(gameRows.map((r) => r.id));
       // a Game this phone lacks was recorded by another phone (ADR 0009), so it is marked; a row the phone holds never is
-      await store.settings.bulkPut(lacking(gameRows, gameHeld).map((r) => ({ key: RECEIVED + r.id, value: 'received' })));
+      await others.markReceived(lacking(gameRows, gameHeld).map((r) => r.id));
       await store.games.bulkPut(gameRows.filter((r, i) => later(r, gameHeld[i])));
       // a Season is not a recording, so it is never marked received
       const seasonRows = seasons.map(seasonOf);
@@ -998,7 +967,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
       await write([store.events, store.settings], async () => {
         const game = await store.games.get(gameId);
         if (!game || game.totals) throw new Error('Only a Game in progress can turn on Three-Pointers');
-        if (await store.settings.get(RECEIVED + gameId)) throw new Error('This Game is recorded on another Phone');
+        await others.refuseIfRecordedElsewhere(gameId);
         if (fold(await gameEvents(gameId).toArray(), now()).ended) throw new Error('This Game has ended');
         await store.games.update(gameId, { three_pointers: true, updated_at: now() });
         await queue('games', gameId);
@@ -1146,7 +1115,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
       // the newest Game that End Game has not closed is the one in progress, and only its Recorder's phone records on it
       // a Game stored before Recorders were is the Owner's; one waiting on sign-in has no Recorder yet, and this phone recorded it
       // a Game this phone received is another phone's to record, so it is skipped (ADR 0009)
-      const received = await store.settings.bulkGet(unclosed.map((game) => RECEIVED + game.id));
+      const received = await others.recordedElsewhere(unclosed.map((game) => game.id));
       const liveGameId = unclosed.find((game, i) => !received[i] && recorderOf(game, athlete.owner_id) === session)?.id;
       // each sport's number: its current Season's, else the Athlete's own while the current Season is the first (ADR 0011)
       const seasonRows = await seasonsOf(athlete.id);
@@ -1328,12 +1297,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
     /** The Owner removes a Member; the Member's phone drops the Athlete at its next download (ADR 0004). */
     async removeMember(athleteId: string, memberId: string): Promise<void> {
       await server.removeMember(athleteId, memberId);
-      // a Member the Owner removes is no Member gone: the kept list drops it, so the next download adds no line
-      const kept = (await store.settings.get(MEMBERS + athleteId))?.value;
-      if (kept) {
-        const rest = (JSON.parse(kept) as KeptMember[]).filter((m) => m.id !== memberId);
-        await store.settings.put({ key: MEMBERS + athleteId, value: JSON.stringify(rest) });
-      }
+      await others.forgetMember(athleteId, memberId);
     },
 
     /** A Member leaves an Athlete: the Athlete drops from this phone now, and the Games it recorded stay with the Athlete (ADR 0004). */
@@ -1366,24 +1330,22 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
 
     /** The Athletes the Owner removed this account from, named, until each one's OK clears it (ADR 0004). Live. */
     async removedAthletes(): Promise<{ id: string; name: string }[]> {
-      const lines = await store.settings.where('key').startsWith(REMOVED).toArray();
-      return lines.map(({ key, value }) => ({ id: key.slice(REMOVED.length), name: value }));
+      return others.removedAthletes();
     },
 
     /** The OK on a removal line: it stays cleared, reload included. */
     async clearRemovedAthlete(athleteId: string): Promise<void> {
-      await store.settings.delete(REMOVED + athleteId);
+      await others.clearRemoved([athleteId]);
     },
 
     /** The Members an Owner's phone saw leave its Athletes, named, until each one's OK clears it (ADR 0004). Live. */
     async goneMembers(): Promise<GoneMember[]> {
-      const lines = await store.settings.where('key').startsWith(GONE).toArray();
-      return lines.map(({ value }) => JSON.parse(value) as GoneMember);
+      return others.goneMembers();
     },
 
     /** The OK on a gone Member's line: it stays cleared, reload included. */
     async clearGoneMember(athleteId: string, memberId: string): Promise<void> {
-      await store.settings.delete(goneKey(athleteId, memberId));
+      await others.clearGoneMember(athleteId, memberId);
     },
 
     /** The photos this phone holds, which Sign out clears. Read here, so the Sign out screen needs no connection. */
