@@ -711,9 +711,9 @@ function SeasonsList({ athleteId, onEdit }: { athleteId: string; onEdit: (season
   const seasons = useLive((live) => live.seasons(athleteId), [athleteId], { optional: true });
   // nothing is removed until the confirm card's button is tapped, as Members' Remove asks first (#205)
   const [removing, setRemoving] = useState<{ id: string; name: string }>();
-  // not block: a Remove that lands must leave the next one free to run while this list stays mounted
-  const { run, alert, clear } = useCommand();
   if (!seasons?.length) return null;
+  // the card shows only while its Season is still listed: another Phone may have removed it, and a card for a gone Season would only refuse
+  const open = removing && seasons.some((season) => season.id === removing.id) ? removing : undefined;
   return (
     <section aria-label="Seasons">
       <h2>Seasons</h2>
@@ -730,7 +730,7 @@ function SeasonsList({ athleteId, onEdit }: { athleteId: string; onEdit: (season
                   <button type="button" aria-label={`Edit ${name}`} onClick={() => onEdit(season)}>
                     Edit
                   </button>
-                  <button type="button" aria-label={`Remove ${name}`} onClick={() => { clear(); setRemoving({ id, name }); }}>
+                  <button type="button" aria-label={`Remove ${name}`} onClick={() => setRemoving({ id, name })}>
                     Remove
                   </button>
                 </>
@@ -739,18 +739,24 @@ function SeasonsList({ athleteId, onEdit }: { athleteId: string; onEdit: (season
           );
         })}
       </ul>
-      {/* the confirm card sits where Members' does: under the list, with the refusal's alert under it */}
-      {removing && (
-        <section className="card">
-          <p>{`Remove ${removing.name}? Its Games go back into the Season before it.`}</p>
-          <button type="button" onClick={() => run((core) => core.removeSeason(removing.id), { onDone: () => setRemoving(undefined) })}>
-            Remove Season
-          </button>
-          <button type="button" onClick={() => { clear(); setRemoving(undefined); }}>
-            Cancel
-          </button>
-        </section>
-      )}
+      {/* the confirm card sits where Members' does: under the list, keyed by its Season */}
+      {open && <RemoveSeasonCard key={open.id} season={open} onDone={() => setRemoving(undefined)} onCancel={() => setRemoving(undefined)} />}
+    </section>
+  );
+}
+
+/** The confirm card for one Season's Remove, as Members' Remove card asks first. Its own blocked command: a second tap before the card closes is refused, not run twice, and nothing carries over to another Season. */
+function RemoveSeasonCard({ season, onDone, onCancel }: { season: { id: string; name: string }; onDone: () => void; onCancel: () => void }) {
+  const { run, alert } = useCommand();
+  return (
+    <section className="card">
+      <p>{`Remove ${season.name}? Its Games go back into the Season before it.`}</p>
+      <button type="button" onClick={() => run((core) => core.removeSeason(season.id), { block: true, onDone })}>
+        Remove Season
+      </button>
+      <button type="button" onClick={onCancel}>
+        Keep Season
+      </button>
       {alert && <p role="alert">{alert}</p>}
     </section>
   );
