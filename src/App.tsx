@@ -5,6 +5,7 @@ import {
   movesFrom,
   zoneOf,
   SCORE_MAX,
+  SEASON_EDIT_REFUSED,
   SEASON_REFUSED,
   SIGN_OUT_REFUSED,
   type AppCore,
@@ -21,6 +22,7 @@ import {
   type Member,
   type Scores,
   type Season,
+  type SeasonEntry,
   type SeasonSetup,
   type TileEventType,
 } from './core/appCore';
@@ -546,7 +548,8 @@ function AthleteForm({ athlete, onDone }: { athlete?: AthleteFields; onDone?: ()
   const [name, setName] = useState(athlete?.name ?? '');
   const [number, setNumber] = useState(athlete?.jerseyNumber ?? '');
   const [photo, setPhoto] = useState<File>();
-  const [startingSeason, setStartingSeason] = useState(false);
+  // the Season form open over this one: 'new' for a new Season, or the started Season being edited
+  const [seasonForm, setSeasonForm] = useState<'new' | SeasonEntry>();
   const { run, alert } = useCommand();
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -562,8 +565,17 @@ function AthleteForm({ athlete, onDone }: { athlete?: AthleteFields; onDone?: ()
     );
   };
   // ahead of the form: Cancel on the Season form returns here with the typed name and number still in this component's state
-  if (startingSeason && athlete) {
-    return <SeasonForm athleteId={athlete.id} onDone={() => onDone?.()} onCancel={() => setStartingSeason(false)} />;
+  if (seasonForm && athlete) {
+    const editing = seasonForm === 'new' ? undefined : seasonForm;
+    // a new Season's Save returns to Home; an edit's Save returns here, as Cancel does, so the Seasons list shows the change
+    return (
+      <SeasonForm
+        athleteId={athlete.id}
+        season={editing}
+        onDone={() => (editing ? setSeasonForm(undefined) : onDone?.())}
+        onCancel={() => setSeasonForm(undefined)}
+      />
+    );
   }
   return (
     <main>
@@ -577,14 +589,19 @@ function AthleteForm({ athlete, onDone }: { athlete?: AthleteFields; onDone?: ()
           Number
           <input value={number} onChange={(e) => setNumber(e.target.value)} inputMode="numeric" autoComplete="off" />
         </label>
+        {/* the saved number, not the one typed: a new number takes effect with a new Season */}
+        {athlete?.jerseyNumber && <p className="quiet">{`New number this season? Start a new Season below and old Games keep #${athlete.jerseyNumber}`}</p>}
         <label>
           Photo (optional)
           <input type="file" accept="image/*" onChange={(e) => setPhoto(e.target.files?.[0])} />
         </label>
         {athlete && (
-          <button type="button" onClick={() => setStartingSeason(true)}>
-            Start a new Season
-          </button>
+          <>
+            <SeasonsList athleteId={athlete.id} onEdit={(season) => setSeasonForm(season)} />
+            <button type="button" onClick={() => setSeasonForm('new')}>
+              Start a new Season
+            </button>
+          </>
         )}
         {/* above the buttons: a tap on the button scrolls it into view, and an alert below it can land off the bottom edge */}
         {alert && <p role="alert">{alert}</p>}
@@ -599,22 +616,32 @@ function AthleteForm({ athlete, onDone }: { athlete?: AthleteFields; onDone?: ()
   );
 }
 
-/** Start a new Season (ADR 0011): the Season form, reached from Edit Athlete. Saving it returns to Home, and Cancel to Edit Athlete. */
-function SeasonForm({ athleteId, onDone, onCancel }: { athleteId: string; onDone: () => void; onCancel: () => void }) {
+/** Start a new Season (ADR 0011), or edit a started one when given: the Season form, reached from Edit Athlete. */
+function SeasonForm({ athleteId, season, onDone, onCancel }: { athleteId: string; season?: SeasonEntry; onDone: () => void; onCancel: () => void }) {
   const setup = useLive((live) => live.seasonSetup(athleteId), [athleteId]);
   if (!setup) return null;
-  return <SeasonFields athleteId={athleteId} setup={setup} onDone={onDone} onCancel={onCancel} />;
+  return <SeasonFields athleteId={athleteId} season={season} setup={setup} onDone={onDone} onCancel={onCancel} />;
 }
 
-/** The fields hold what the user types from the first render on. Changing the Sport refills the number with that sport's last one. */
-function SeasonFields({ athleteId, setup, onDone, onCancel }: { athleteId: string; setup: SeasonSetup; onDone: () => void; onCancel: () => void }) {
-  const [sport, setSport] = useState<GameFormat['sport']>('basketball');
-  const [startDate, setStartDate] = useState(setup.startDate);
-  const [number, setNumber] = useState(setup.numbers.basketball);
+/** The fields hold what the user types from the first render on. Changing the Sport refills the number with that sport's last one. An edit shows the Season's own sport, date and number, and its Sport stays. */
+function SeasonFields({ athleteId, season, setup, onDone, onCancel }: { athleteId: string; season?: SeasonEntry; setup: SeasonSetup; onDone: () => void; onCancel: () => void }) {
+  const [sport, setSport] = useState<GameFormat['sport']>(season?.sport ?? 'basketball');
+  const [startDate, setStartDate] = useState(season?.startDate ?? setup.startDate);
+  const [number, setNumber] = useState(season ? (season.number ?? '') : setup.numbers.basketball);
   const { run, alert } = useCommand();
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (startDate === '') return;
+    // a started Season always has an id; the first Season has no form to edit it in
+    if (season?.id) {
+      const id = season.id;
+      run((core) => core.editSeason({ id, startDate, jerseyNumber: number }), {
+        block: true,
+        message: SEASON_EDIT_REFUSED,
+        onDone: () => onDone(),
+      });
+      return;
+    }
     // a second tap before the Season is saved would start a second one: run's block refuses it
     run((core) => core.startSeason({ athleteId, sport, startDate, jerseyNumber: number }), {
       block: true,
@@ -624,12 +651,13 @@ function SeasonFields({ athleteId, setup, onDone, onCancel }: { athleteId: strin
   };
   return (
     <main>
-      <h1>Start a new Season</h1>
+      <h1>{season ? 'Edit Season' : 'Start a new Season'}</h1>
       <form onSubmit={submit}>
         <label>
           Sport
           <select
             value={sport}
+            disabled={season !== undefined}
             onChange={(e) => {
               const next = e.target.value as GameFormat['sport'];
               setSport(next);
@@ -657,6 +685,42 @@ function SeasonFields({ athleteId, setup, onDone, onCancel }: { athleteId: strin
         </button>
       </form>
     </main>
+  );
+}
+
+/** Edit Athlete's Seasons: each sport's started Seasons newest first, then its first Season. A started one is edited (through onEdit) or removed; the first has neither. */
+function SeasonsList({ athleteId, onEdit }: { athleteId: string; onEdit: (season: SeasonEntry) => void }) {
+  const seasons = useLive((live) => live.seasons(athleteId), [athleteId]);
+  // not block: a live tap, so a Remove that lands leaves the next one free to run
+  const { run, alert } = useCommand();
+  if (!seasons?.length) return null;
+  return (
+    <section aria-label="Seasons">
+      <h2>Seasons</h2>
+      {alert && <p role="alert">{alert}</p>}
+      <ul>
+        {seasons.map((season) => {
+          const name = `${SPORT_LABELS[season.sport]} ${season.label}`;
+          const id = season.id;
+          return (
+            <li key={id ?? `first-${season.sport}`} className="season-row">
+              <span>{name}</span>
+              <span>{season.number ? `#${season.number}` : 'No number'}</span>
+              {id && (
+                <>
+                  <button type="button" aria-label={`Edit ${name}`} onClick={() => onEdit(season)}>
+                    Edit
+                  </button>
+                  <button type="button" aria-label={`Remove ${name}`} onClick={() => run((core) => core.removeSeason(id))}>
+                    Remove
+                  </button>
+                </>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 

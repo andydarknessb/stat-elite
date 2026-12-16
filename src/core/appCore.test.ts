@@ -4529,6 +4529,11 @@ const LIVE_READ_MODELS: Record<keyof LiveReads, () => Promise<void>> = {
     const athleteId = await core.addAthlete({ name: 'Casey' });
     await followsWrite(() => core.seasonSetup(athleteId), () => core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-01', jerseyNumber: '7' }), (next) => next.numbers.basketball === '7');
   },
+  seasons: async () => {
+    const { core } = setup();
+    const athleteId = await core.addAthlete({ name: 'Casey' });
+    await followsWrite(() => core.seasons(athleteId), () => core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-01', jerseyNumber: '7' }), (next) => next.some((entry) => entry.number === '7'));
+  },
   // its reads run in parallel, so each of its Games is ended in turn
   gameFeed: async () => {
     const { core } = setup();

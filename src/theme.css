@@ -930,6 +930,14 @@ form h2 {
   color: var(--accent-text);
 }
 
+/* An Athlete's Season row on Edit Athlete: its label and number, then Edit and Remove, wrapping at a phone's width. */
+.season-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .games {
   color: var(--muted);
 }

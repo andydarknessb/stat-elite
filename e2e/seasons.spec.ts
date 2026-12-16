@@ -105,3 +105,78 @@ test('changing the Sport in the Season form refills the number with that sport\'
   await page.getByRole('button', { name: 'Cancel' }).click();
   await expect(page.getByRole('heading', { name: 'Edit Athlete' })).toBeVisible();
 });
+
+test('Edit Athlete lists a sport\'s Seasons: the started one to now, then the first one before it, each with its number', async ({ page }) => {
+  await addFirstAthlete(page, { number: '12' });
+  await recordBasketballGame(page, day(1));
+  await startSeason(page, { number: '7' });
+  await expect(page.getByText('#7', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Edit' }).click();
+  const list = page.getByRole('region', { name: 'Seasons' });
+  await expect(list.getByRole('listitem')).toHaveCount(2);
+
+  const started = list.getByRole('listitem').nth(0);
+  await expect(started).toContainText(/Basketball \w{3} \d{4} to now/);
+  await expect(started).toContainText('#7');
+  await expect(started.getByRole('button', { name: /^Edit Basketball/ })).toHaveCount(1);
+  await expect(started.getByRole('button', { name: /^Remove Basketball/ })).toHaveCount(1);
+
+  const first = list.getByRole('listitem').nth(1);
+  await expect(first).toContainText(/Basketball Before \w{3} \d{4}/);
+  await expect(first).toContainText('#12');
+  await expect(first.getByRole('button')).toHaveCount(0);
+});
+
+test('Remove on the started Season leaves the first Season\'s row, and Home shows the Athlete\'s own number', async ({ page }) => {
+  await addFirstAthlete(page, { number: '12' });
+  await recordBasketballGame(page, day(1));
+  await startSeason(page, { number: '7' });
+  await expect(page.getByText('#7', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Edit' }).click();
+  const list = page.getByRole('region', { name: 'Seasons' });
+  await list.getByRole('button', { name: /^Remove Basketball/ }).click();
+  await expect(list.getByRole('listitem')).toHaveCount(1);
+  await expect(list.getByRole('listitem')).toContainText('Basketball Up to now');
+  await expect(list.getByRole('listitem')).toContainText('#12');
+
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByText('#12', { exact: true })).toBeVisible();
+  await expect(page.getByText('#7', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Season', exact: true })).toContainText('1 Game');
+});
+
+test('the number hint names the Athlete\'s number', async ({ page }) => {
+  await addFirstAthlete(page, { number: '12' });
+  await page.getByRole('button', { name: 'Edit' }).click();
+  await expect(page.getByText('New number this season? Start a new Season below and old Games keep #12')).toBeVisible();
+});
+
+test('an Athlete with no number has no hint', async ({ page }) => {
+  await addFirstAthlete(page);
+  await page.getByRole('button', { name: 'Edit' }).click();
+  await expect(page.getByRole('heading', { name: 'Edit Athlete' })).toBeVisible();
+  await expect(page.getByText(/New number this season/)).toHaveCount(0);
+});
+
+test('editing a Season changes its number in the list and on Home', async ({ page }) => {
+  await addFirstAthlete(page, { number: '12' });
+  await startSeason(page, { number: '7' });
+  await expect(page.getByText('#7', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Edit' }).click();
+  const list = page.getByRole('region', { name: 'Seasons' });
+  await list.getByRole('button', { name: /^Edit Basketball/ }).click();
+  await expect(page.getByRole('heading', { name: 'Edit Season' })).toBeVisible();
+  await expect(page.getByLabel('Sport')).toBeDisabled();
+  await expect(page.getByLabel('Sport')).toHaveValue('basketball');
+  await expect(page.getByLabel('Number')).toHaveValue('7');
+  await page.getByLabel('Number').fill('9');
+  await page.getByRole('button', { name: 'Save' }).click();
+
+  await expect(page.getByRole('heading', { name: 'Edit Athlete' })).toBeVisible();
+  await expect(list.getByRole('listitem').nth(0)).toContainText('#9');
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByText('#9', { exact: true })).toBeVisible();
+});
