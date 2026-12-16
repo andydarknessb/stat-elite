@@ -879,9 +879,15 @@ function HomeScreen({ athlete, next }: { athlete: AthleteFields; next: Home['nex
   const [tab, setTab] = useState<Tab>('home');
   // the finished Game whose summary is open, from either tab
   const [summary, setSummary] = useState<string>();
+  // a change of Athlete closes the forms that belong to the Athlete they were opened over; an Edit past Game belongs to its own Game
+  const [shown, setShown] = useState(athlete.id);
+  if (athlete.id !== shown) {
+    setShown(athlete.id);
+    if (form === 'edit' || form === 'setup' || (form === 'backlog' && !summary)) setForm(undefined);
+  }
   // the number beside the Athlete is the one of the sport the season card reports, or the Athlete's own when no card is on screen; nothing until this Athlete reports
-  const [shown, setShown] = useState<{ athleteId: string; sport: Season['sport'] | null }>();
-  const reported = shown?.athleteId === athlete.id ? shown : undefined;
+  const [report, setReport] = useState<{ athleteId: string; sport: Season['sport'] | null }>();
+  const reported = report?.athleteId === athlete.id ? report : undefined;
   const number = !reported ? null : reported.sport ? athlete.numbers[reported.sport] : athlete.jerseyNumber;
   if (form === 'setup') {
     return <GameSetupForm athleteId={athlete.id} onCancel={() => setForm(undefined)} />;
@@ -964,8 +970,8 @@ function HomeScreen({ athlete, next }: { athlete: AthleteFields; next: Home['nex
           onOpen={setSummary}
           onShow={(shownSport) =>
             shownSport === undefined
-              ? setShown(undefined)
-              : setShown((was) => (was?.athleteId === athlete.id && was.sport === shownSport ? was : { athleteId: athlete.id, sport: shownSport }))
+              ? setReport(undefined)
+              : setReport((was) => (was?.athleteId === athlete.id && was.sport === shownSport ? was : { athleteId: athlete.id, sport: shownSport }))
           }
         />
         {/* keyed by Athlete: a switch remounts the link and the Members, so neither keeps the last Athlete's */}
