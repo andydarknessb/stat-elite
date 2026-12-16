@@ -892,10 +892,15 @@ function HomeScreen({ athlete, next }: { athlete: AthleteFields; next: Home['nex
   const [tab, setTab] = useState<Tab>('home');
   // the finished Game whose summary is open, from either tab
   const [summary, setSummary] = useState<string>();
+  // the Games tab's sport and Season, held here so a summary's Back returns to them; a change of Athlete clears them
+  const [chosen, setChosen] = useState<Season['sport']>();
+  const [chosenKey, setChosenKey] = useState<string>();
   // a change of Athlete closes the forms that belong to the Athlete they were opened over; an Edit past Game belongs to its own Game
   const [shown, setShown] = useState(athlete.id);
   if (athlete.id !== shown) {
     setShown(athlete.id);
+    setChosen(undefined);
+    setChosenKey(undefined);
     if (form === 'edit' || form === 'setup' || (form === 'backlog' && !summary)) setForm(undefined);
   }
   // the number beside the Athlete is the one of the sport the season card reports, or the Athlete's own when no card is on screen; nothing until this Athlete reports
@@ -939,7 +944,11 @@ function HomeScreen({ athlete, next }: { athlete: AthleteFields; next: Home['nex
   if (tab === 'games' || tab === 'insights') {
     return (
       <div className="tab-screen">
-        {tab === 'games' ? <GamesTab key={athlete.id} athleteId={athlete.id} onOpen={setSummary} /> : <InsightsTab athleteId={athlete.id} />}
+        {tab === 'games' ? (
+          <GamesTab key={athlete.id} athleteId={athlete.id} onOpen={setSummary} chosen={chosen} setChosen={setChosen} chosenKey={chosenKey} setChosenKey={setChosenKey} />
+        ) : (
+          <InsightsTab athleteId={athlete.id} />
+        )}
         <TabBar tab={tab} onTab={setTab} />
       </div>
     );
@@ -1233,11 +1242,23 @@ function SeasonTiles({ season, games }: { season: Season; games: number }) {
   );
 }
 
-/** The Games tab: All, then a chip for each sport with finished Games. A sport with more than one Season shows a Season picker under the chips, the current Season chosen on arrival (ADR 0011); the chosen Season's season tiles sit above its Games, which the feed filters to it. */
-function GamesTab({ athleteId, onOpen }: { athleteId: string; onOpen: (gameId: string) => void }) {
+/** The Games tab: All, then a chip for each sport with finished Games. A sport with more than one Season shows a Season picker under the chips, the current Season chosen until another is picked (ADR 0011); HomeScreen holds the choice, so it survives a summary; the chosen Season's season tiles sit above its Games, which the feed filters to it. */
+function GamesTab({
+  athleteId,
+  onOpen,
+  chosen,
+  setChosen,
+  chosenKey,
+  setChosenKey,
+}: {
+  athleteId: string;
+  onOpen: (gameId: string) => void;
+  chosen: Season['sport'] | undefined;
+  setChosen: (sport: Season['sport'] | undefined) => void;
+  chosenKey: string | undefined;
+  setChosenKey: (key: string | undefined) => void;
+}) {
   const feed = useLive((live) => live.gameFeed(athleteId), [athleteId]);
-  const [chosen, setChosen] = useState<Season['sport']>();
-  const [chosenKey, setChosenKey] = useState<string>();
   if (!feed) return null;
   const seasons = feed.seasons;
   const season = seasons.find((s) => s.sport === chosen);
