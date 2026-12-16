@@ -871,7 +871,8 @@ function HomeScreen({ athlete, next }: { athlete: AthleteFields; next: Home['nex
         <button onClick={() => setForm('backlog')}>Add past Game</button>
         {/* keyed by Athlete: a switch starts its feed empty, so the number waits for this Athlete's report and not the last one's */}
         <SeasonAndRecent
-          key={athlete.id}
+          // its own key: the Sharing section below is keyed by the Athlete too, and two siblings with one key leave the last Athlete's card on screen
+          key={`feed:${athlete.id}`}
           athleteId={athlete.id}
           onOpen={setSummary}
           onShow={(shownSport) =>

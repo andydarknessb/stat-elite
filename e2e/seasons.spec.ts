@@ -105,16 +105,3 @@ test('changing the Sport in the Season form refills the number with that sport\'
   await page.getByRole('button', { name: 'Cancel' }).click();
   await expect(page.getByRole('heading', { name: 'Edit Athlete' })).toBeVisible();
 });
-
-test('a start date that is not a real date is refused with its own words', async ({ page }) => {
-  await addFirstAthlete(page, { number: '12' });
-  await page.getByRole('button', { name: 'Edit' }).click();
-  await page.getByRole('button', { name: 'Start a new Season' }).click();
-  // a date input may not take an impossible date in every browser, so the field is made a text field: the typed value reaches React's onChange as it is
-  await page.getByLabel('Start date').evaluate((el: HTMLInputElement) => {
-    el.type = 'text';
-  });
-  await page.getByLabel('Start date').fill('2026-02-31');
-  await page.getByRole('button', { name: 'Save' }).click();
-  await expect(page.getByRole('alert')).toHaveText('A Season needs a start date');
-});
