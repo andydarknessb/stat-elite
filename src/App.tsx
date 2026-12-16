@@ -20,6 +20,7 @@ import {
   type LiveGame,
   type DeletionSummary,
   type Member,
+  type PickedSeason,
   type Scores,
   type Season,
   type SeasonEntry,
@@ -1043,6 +1044,9 @@ function FeedRows({ games, onOpen }: { games: FeedGame[]; onOpen: (gameId: strin
 
 const SPORT_LABELS: Record<Season['sport'], string> = { basketball: 'Basketball', softball: 'Softball', baseball: 'Baseball' };
 
+/** A Season's key in the Games tab's picker: its id, or 'first' for the first Season, which has no row (ADR 0011). */
+const keyOf = (s: PickedSeason) => s.id ?? 'first';
+
 /** Home's season card: a chip for each sport with a finished Game or a started Season, its headline numbers and its current Season's Games count. The chip choice is screen state, and onShow reports the sport shown. */
 function SeasonCard({ feed, onShow }: { feed: GameFeed; onShow: (sport: Season['sport']) => void }) {
   const [chosen, setChosen] = useState<Season['sport']>();
@@ -1173,28 +1177,47 @@ function SeasonTiles({ season, games }: { season: Season; games: number }) {
   );
 }
 
-/** The Games tab: All, then a chip for each sport with finished Games. A sport's chip shows its season tiles above its Games and filters the feed to it. */
+/** The Games tab: All, then a chip for each sport with finished Games. A sport with more than one Season shows a Season picker under the chips, the current Season chosen on arrival (ADR 0011); the chosen Season's season tiles sit above its Games, which the feed filters to it. */
 function GamesTab({ athleteId, onOpen }: { athleteId: string; onOpen: (gameId: string) => void }) {
   const feed = useLive((live) => live.gameFeed(athleteId), [athleteId]);
   const [chosen, setChosen] = useState<Season['sport']>();
+  const [chosenKey, setChosenKey] = useState<string>();
   if (!feed) return null;
   const seasons = feed.seasons;
   const season = seasons.find((s) => s.sport === chosen);
-  const games = season ? feed.games.filter((game) => game.sport === season.sport) : feed.games;
+  // the sport's Seasons the picker shows; the one chosen is the current Season, which comes first, unless another was picked
+  const picks = chosen ? feed.history.filter((s) => s.sport === chosen) : [];
+  const picked: PickedSeason | undefined = picks.find((s) => keyOf(s) === chosenKey) ?? picks[0];
+  // a sport with no history entry (not expected: history has every sport in seasons) keeps its whole season
+  const games = season ? feed.games.filter((game) => game.sport === season.sport && (!picked || game.season === picked.id)) : feed.games;
+  // a sport or All starts over on that sport's current Season
+  const choose = (sport?: Season['sport']) => {
+    setChosen(sport);
+    setChosenKey(undefined);
+  };
   return (
     <main>
       <h1>Games</h1>
       <div className="chips">
-        <button className="chip" aria-pressed={!season} onClick={() => setChosen(undefined)}>
+        <button className="chip" aria-pressed={!season} onClick={() => choose()}>
           All
         </button>
         {seasons.map((s) => (
-          <button key={s.sport} className="chip" aria-pressed={s.sport === season?.sport} onClick={() => setChosen(s.sport)}>
+          <button key={s.sport} className="chip" aria-pressed={s.sport === season?.sport} onClick={() => choose(s.sport)}>
             {SPORT_LABELS[s.sport]}
           </button>
         ))}
       </div>
-      {season && <SeasonTiles season={season} games={feed.games.filter((game) => game.sport === season.sport && game.season === season.id).length} />}
+      {picked && picks.length > 1 && (
+        <div className="chips" role="group" aria-label="Seasons">
+          {picks.map((s) => (
+            <button key={keyOf(s)} className="chip" aria-pressed={keyOf(s) === keyOf(picked)} onClick={() => setChosenKey(keyOf(s))}>
+              {s.label}
+            </button>
+          ))}
+        </div>
+      )}
+      {season && <SeasonTiles season={picked ?? season} games={games.length} />}
       <FeedRows games={games} onOpen={onOpen} />
     </main>
   );

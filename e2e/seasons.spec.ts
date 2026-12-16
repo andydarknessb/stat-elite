@@ -180,3 +180,68 @@ test('editing a Season changes its number in the list and on Home', async ({ pag
   await page.getByRole('button', { name: 'Cancel' }).click();
   await expect(page.getByText('#9', { exact: true })).toBeVisible();
 });
+
+// two basketball Seasons: two Games yesterday in the first Season, then a Season started today (#7) with one Game today
+async function twoSeasons(page: Page) {
+  await addFirstAthlete(page, { number: '12' });
+  await recordBasketballGame(page, day(1));
+  await recordBasketballGame(page, day(1));
+  await startSeason(page, { number: '7' });
+  await expect(page.getByText('#7', { exact: true })).toBeVisible();
+  await recordBasketballGame(page);
+}
+
+/** From Home: the Games tab, with Basketball chosen. */
+async function openBasketballOnGamesTab(page: Page) {
+  await page.getByRole('button', { name: 'Games', exact: true }).click();
+  await page.getByRole('button', { name: 'Basketball', exact: true }).click();
+}
+
+test('a sport with one Season shows no Season picker on the Games tab', async ({ page }) => {
+  await addFirstAthlete(page);
+  await recordBasketballGame(page);
+  await openBasketballOnGamesTab(page);
+
+  await expect(page.getByRole('group', { name: 'Seasons' })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Season', exact: true })).toBeVisible();
+});
+
+test("with two Seasons the picker opens on the current one, and its tiles and rows are that Season's only", async ({ page }) => {
+  await twoSeasons(page);
+  await openBasketballOnGamesTab(page);
+
+  const picker = page.getByRole('group', { name: 'Seasons' });
+  await expect(picker.getByRole('button')).toHaveCount(2);
+  await expect(picker.getByRole('button').nth(0)).toHaveAttribute('aria-pressed', 'true');
+  await expect(picker.getByRole('button').nth(0)).toHaveText(/to now$/);
+  await expect(picker.getByRole('button').nth(1)).toHaveText(/^Before /);
+
+  const season = page.getByRole('region', { name: 'Season', exact: true });
+  await expect(season.locator('dl > div', { hasText: 'Points' })).toContainText('3');
+  await expect(page.getByRole('button', { name: /Opponent/ })).toHaveCount(1);
+});
+
+test('choosing the earlier Season shows its tiles and its Games only', async ({ page }) => {
+  await twoSeasons(page);
+  await openBasketballOnGamesTab(page);
+
+  const picker = page.getByRole('group', { name: 'Seasons' });
+  const earlier = picker.getByRole('button', { name: /^Before / });
+  await earlier.click();
+  await expect(earlier).toHaveAttribute('aria-pressed', 'true');
+  await expect(picker.getByRole('button', { name: /to now$/ })).toHaveAttribute('aria-pressed', 'false');
+
+  const season = page.getByRole('region', { name: 'Season', exact: true });
+  await expect(season.locator('dl > div', { hasText: 'Points' })).toContainText('6');
+  await expect(page.getByRole('button', { name: /Opponent/ })).toHaveCount(2);
+});
+
+test('All lists the Games of both Seasons', async ({ page }) => {
+  await twoSeasons(page);
+  await openBasketballOnGamesTab(page);
+  await page.getByRole('button', { name: 'All', exact: true }).click();
+
+  await expect(page.getByRole('button', { name: /Opponent/ })).toHaveCount(3);
+  await expect(page.getByRole('group', { name: 'Seasons' })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Season', exact: true })).toHaveCount(0);
+});

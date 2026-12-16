@@ -4683,7 +4683,8 @@ test('a Season that starts after today changes nothing today', async () => {
   const homeBefore = await core.home();
 
   await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-11-15', jerseyNumber: '7' });
-  expect(await core.gameFeed(athleteId)).toEqual(feedBefore);
+  // the one change: a Season set after today ends the first Season's history label, as Edit Athlete's list does (ADR 0011)
+  expect(await core.gameFeed(athleteId)).toEqual({ ...feedBefore, history: [{ ...feedBefore.history[0], label: 'Before Nov 2026' }] });
   expect(await core.home()).toEqual(homeBefore);
 });
 
@@ -4956,4 +4957,91 @@ test('a removed Season reaches a second Phone, which hides it', async () => {
   expect((await second.core.home()).athlete?.numbers.basketball).toBe('12');
   expect(await second.inspect.seasons.get(id)).toMatchObject({ removed: true });
   expect((await second.core.seasons(athleteId)).filter((entry) => entry.id !== undefined)).toEqual([]);
+});
+
+// the Games tab's picker (ADR 0011): each sport's Seasons, the current one first, each counting its own Games
+test("the feed's history has a sport's Seasons, the current one first, each counting its own Games", async () => {
+  const { core } = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  await scoredOn(core, athleteId, '2026-10-27');
+  await scoredOn(core, athleteId, '2026-10-28');
+  const id = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-29', jerseyNumber: '7' });
+  await scoredOn(core, athleteId, '2026-10-30');
+
+  const feed = await core.gameFeed(athleteId);
+  expect(feed.history).toEqual([
+    { sport: 'basketball', line: expect.objectContaining({ points: 1 }), id, startDate: '2026-10-29', label: 'Oct 2026 to now' },
+    { sport: 'basketball', line: expect.objectContaining({ points: 2 }), label: 'Before Oct 2026' },
+  ]);
+  expect(feed.games.filter((g) => g.season === id)).toHaveLength(1);
+  expect(feed.games.filter((g) => g.season === undefined)).toHaveLength(2);
+  // seasons keeps its shape: one basketball entry, the current Season, with no label
+  expect(feed.seasons).toEqual([{ sport: 'basketball', line: expect.objectContaining({ points: 1 }), id, startDate: '2026-10-29' }]);
+  expect(Object.keys(feed.seasons[0]).includes('label')).toBe(false);
+});
+
+test('a sport with no started Season has one entry in the history, and an Athlete with no Game has none', async () => {
+  const { core } = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  await scoredOn(core, athleteId, '2026-10-29');
+
+  const feed = await core.gameFeed(athleteId);
+  expect(feed.history).toEqual([{ sport: 'basketball', line: expect.objectContaining({ points: 1 }), label: 'Up to now' }]);
+  expect(Object.keys(feed.history[0]).sort()).toEqual(['label', 'line', 'sport']);
+
+  const sam = await core.addAthlete({ name: 'Sam' });
+  expect((await core.gameFeed(sam)).history).toEqual([]);
+});
+
+test('the history leaves out a Season with no finished Game unless it is the current one, a Season that starts after today, and a removed Season', async () => {
+  const { core } = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  const a = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-10', jerseyNumber: '5' });
+  await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-20', jerseyNumber: '6' });
+  const c = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-28', jerseyNumber: '7' });
+  await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-11-15', jerseyNumber: '9' });
+  await scoredOn(core, athleteId, '2026-10-05');
+  await scoredOn(core, athleteId, '2026-10-12');
+  await scoredOn(core, athleteId, '2026-10-29');
+
+  const feed = await core.gameFeed(athleteId);
+  expect(feed.history.map((s) => s.id)).toEqual([c, a, undefined]);
+  expect(feed.history.map((s) => s.label)).toEqual(['Oct 2026 to now', 'Oct to Oct 2026', 'Before Oct 2026']);
+
+  // the Game on the 12th falls back into the first Season, which then holds two Games
+  await core.removeSeason(a);
+  const after = await core.gameFeed(athleteId);
+  expect(after.history.map((s) => s.id)).toEqual([c, undefined]);
+  expect(after.history[1]).toMatchObject({ line: { points: 2 } });
+
+  // a current Season with no Game of its sport stays, with zero batting
+  const softball = await core.startSeason({ athleteId, sport: 'softball', startDate: '2026-10-30', jerseyNumber: '3' });
+  const withSoftball = await core.gameFeed(athleteId);
+  expect(withSoftball.history.filter((s) => s.sport === 'softball')).toEqual([
+    { sport: 'softball', batting: expect.objectContaining({ atBats: 0, hits: 0 }), baserunning: { runs: 0, stolenBases: 0 }, id: softball, startDate: '2026-10-30', label: 'Oct 2026 to now' },
+  ]);
+});
+
+test("softball's history keeps its own Seasons", async () => {
+  const { core } = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  const softballGameOn = async (gameDate: string) => {
+    const gameId = await core.startGame({ athleteId, opponentName: 'Rams', gameDate, sport: 'softball', periodFormat: 'innings' });
+    await core.endGame(gameId, { teamScore: 1, opponentScore: 0 });
+  };
+  await softballGameOn('2026-10-27');
+  const id = await core.startSeason({ athleteId, sport: 'softball', startDate: '2026-10-29', jerseyNumber: '3' });
+  await softballGameOn('2026-10-30');
+  await scoredOn(core, athleteId, '2026-10-30');
+
+  const feed = await core.gameFeed(athleteId);
+  const softballs = feed.history.filter((s) => s.sport === 'softball');
+  expect(softballs.map((s) => s.id)).toEqual([id, undefined]);
+  expect(softballs.map((s) => s.label)).toEqual(['Oct 2026 to now', 'Before Oct 2026']);
+  for (const season of softballs) {
+    expect(season).toHaveProperty('batting');
+    expect(season).toHaveProperty('baserunning');
+    expect(season).not.toHaveProperty('line');
+  }
+  expect(feed.history.filter((s) => s.sport === 'basketball')).toHaveLength(1);
 });
