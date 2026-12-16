@@ -13,6 +13,7 @@ export type LiveReads = Pick<
   | 'canInvite'
   | 'isOwner'
   | 'gameSetup'
+  | 'seasonSetup'
   | 'gameFeed'
   | 'practiceFocus'
   | 'gameSummary'

@@ -3,7 +3,7 @@ import Dexie, { liveQuery } from 'dexie';
 import { AuthApiError, AuthRetryableFetchError } from '@supabase/supabase-js';
 import { expect, test, vi } from 'vitest';
 import type { CommandCore, LiveReads } from '../screenSeam';
-import { arcPreset, createAppCore, periodLabel, type Base, type BacklogEntry, type GameFormat } from './appCore';
+import { arcPreset, createAppCore, periodLabel, SEASON_NEEDS_DATE, SEASON_REFUSED, type Base, type BacklogEntry, type GameFeed, type GameFormat } from './appCore';
 import { HALF_COURT } from './court';
 import { backlogProblem } from './totals';
 import { gameLineText } from './words';
@@ -433,7 +433,7 @@ test('Home goes from no Athlete, to the Athlete, to their Game in progress', asy
   expect(await core.home()).toEqual({});
 
   const athleteId = await core.addAthlete({ name: 'Casey' });
-  expect(await core.home()).toEqual({ athlete: { id: athleteId, name: 'Casey', jerseyNumber: null } });
+  expect(await core.home()).toEqual({ athlete: { id: athleteId, name: 'Casey', jerseyNumber: null, numbers: { basketball: null, softball: null, baseball: null } } });
 
   const gameId = await core.startGame({ athleteId, ...GAME_SETUP, sport: 'basketball', periodFormat: 'halves' });
   expect((await core.home()).liveGameId).toBe(gameId);
@@ -1736,7 +1736,7 @@ test('a sign-in brings no photo down, and adds only the Events the phone lacks, 
 
   await signInWithCode(second.core, 'casey@example.com');
   expect(await second.inspect.athletePhotos.get(athleteId)).toBeUndefined();
-  expect((await second.core.home()).athlete).toEqual({ id: athleteId, name: 'Casey', jerseyNumber: null });
+  expect((await second.core.home()).athlete).toEqual({ id: athleteId, name: 'Casey', jerseyNumber: null, numbers: { basketball: null, softball: null, baseball: null } });
 
   // the first phone adds an Event the second lacks; the server then holds a differing copy of one the second has
   const block = await core.recordTile(gameId, 'block');
@@ -4524,6 +4524,11 @@ const LIVE_READ_MODELS: Record<keyof LiveReads, () => Promise<void>> = {
     const athleteId = await core.addAthlete({ name: 'Casey' });
     await followsWrite(() => core.gameSetup(athleteId), () => core.startGame({ athleteId, ...GAME_SETUP, ...QUARTERS }), (next) => next.opponentName === 'Hawks');
   },
+  seasonSetup: async () => {
+    const { core } = setup();
+    const athleteId = await core.addAthlete({ name: 'Casey' });
+    await followsWrite(() => core.seasonSetup(athleteId), () => core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-01', jerseyNumber: '7' }), (next) => next.numbers.basketball === '7');
+  },
   // its reads run in parallel, so each of its Games is ended in turn
   gameFeed: async () => {
     const { core } = setup();
@@ -4589,3 +4594,221 @@ test.each(Object.keys(LIVE_READ_MODELS) as (keyof LiveReads)[])('a live %s follo
 export type LiveMembers = LiveReads['members'];
 // @ts-expect-error home is a live read, so a command does not see it
 export type CommandHome = CommandCore['home'];
+
+// Seasons (ADR 0011): a started Season is a row, and a Game belongs to the Season its date falls in
+const ZERO_LINE = { points: 0, fg: { made: 0, attempted: 0 }, ft: { made: 0, attempted: 0 }, rebounds: 0, assists: 0, plusMinus: 0 };
+
+// one finished basketball Game on a date, with one made Free Throw, so it adds 1 point to its Season
+async function scoredOn(core: Core, athleteId: string, gameDate: string) {
+  const gameId = await core.startGame({ athleteId, opponentName: 'Hawks', gameDate, sport: 'basketball', periodFormat: 'quarters' });
+  await core.recordFreeThrow(gameId, true);
+  await core.endGame(gameId, { teamScore: 1, opponentScore: 0 });
+  return gameId;
+}
+// how many finished Games the feed's current Season of a sport counts
+const counted = (feed: GameFeed, sport: string) => {
+  const season = feed.seasons.find((s) => s.sport === sport);
+  return feed.games.filter((g) => g.sport === sport && g.season === season?.id).length;
+};
+
+test("a Season started today starts its sport's season line from zero, and Home gives its number", async () => {
+  const { core } = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  for (const day of ['27', '28', '29']) await scoredOn(core, athleteId, `2026-10-${day}`);
+
+  const before = await core.gameFeed(athleteId);
+  expect(before.seasons.find((s) => s.sport === 'basketball')?.line.points).toBe(3);
+  expect(counted(before, 'basketball')).toBe(3);
+  expect((await core.home()).athlete?.numbers).toEqual({ basketball: '12', softball: '12', baseball: '12' });
+
+  const id = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-30', jerseyNumber: '7' });
+  const after = await core.gameFeed(athleteId);
+  expect(after.seasons).toEqual([{ sport: 'basketball', line: ZERO_LINE, id, startDate: '2026-10-30' }]);
+  expect(counted(after, 'basketball')).toBe(0);
+  expect(after.games).toHaveLength(3);
+  expect(after.games.map((g) => g.season)).toEqual([undefined, undefined, undefined]);
+  const home = await core.home();
+  expect(home.athlete?.numbers).toEqual({ basketball: '7', softball: '12', baseball: '12' });
+  expect(home.athlete?.jerseyNumber).toBe('12');
+});
+
+test('a Backlogged Game dated before the start stays in the first Season, and a Game dated on the start date counts in the new one', async () => {
+  const { core } = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  for (const day of ['27', '28', '29']) await scoredOn(core, athleteId, `2026-10-${day}`);
+  const id = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-30', jerseyNumber: '7' });
+
+  await core.backlogGame(backlogEntry(athleteId, { gameDate: '2026-10-29' }));
+  const backlogged = await core.gameFeed(athleteId);
+  expect(backlogged.seasons.find((s) => s.sport === 'basketball')?.line).toEqual(ZERO_LINE);
+  expect(counted(backlogged, 'basketball')).toBe(0);
+
+  const scored = await scoredOn(core, athleteId, '2026-10-30');
+  const feed = await core.gameFeed(athleteId);
+  expect(counted(feed, 'basketball')).toBe(1);
+  expect(feed.seasons.find((s) => s.sport === 'basketball')?.line.points).toBe(1);
+  expect(feed.games.find((g) => g.id === scored)?.season).toBe(id);
+});
+
+test("starting a basketball Season leaves the softball season as it was", async () => {
+  const { core } = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  const softball = await core.startGame({ athleteId, opponentName: 'Rams', gameDate: '2026-10-28', sport: 'softball', periodFormat: 'innings' });
+  await core.endGame(softball, { teamScore: 0, opponentScore: 0 });
+  await scoredOn(core, athleteId, '2026-10-28');
+  const softballBefore = (await core.gameFeed(athleteId)).seasons.find((s) => s.sport === 'softball');
+  expect(softballBefore).toBeDefined();
+
+  await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-30', jerseyNumber: '7' });
+  const after = await core.gameFeed(athleteId);
+  expect(after.seasons.find((s) => s.sport === 'softball')).toEqual(softballBefore);
+  expect(counted(after, 'softball')).toBe(1);
+  const numbers = (await core.home()).athlete?.numbers;
+  expect(numbers?.softball).toBe('12');
+  expect(numbers?.basketball).toBe('7');
+});
+
+test('a Season that starts after today changes nothing today', async () => {
+  const { core } = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  await scoredOn(core, athleteId, '2026-10-29');
+  const feedBefore = await core.gameFeed(athleteId);
+  // a first Season's entry has no id or start date keys at all (ADR 0011)
+  expect(Object.keys(feedBefore.seasons[0]).sort()).toEqual(['line', 'sport']);
+  const homeBefore = await core.home();
+
+  await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-11-15', jerseyNumber: '7' });
+  expect(await core.gameFeed(athleteId)).toEqual(feedBefore);
+  expect(await core.home()).toEqual(homeBefore);
+});
+
+test('a second Season in the same sport on the same start date is refused, and the store holds one', async () => {
+  const { core, inspect } = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await core.addAthlete({ name: 'Casey' });
+  const id = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-30', jerseyNumber: '7' });
+  const outbox = await inspect.outbox.count();
+
+  await expect(core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-30', jerseyNumber: '9' })).rejects.toThrow(SEASON_REFUSED);
+  expect(await inspect.seasons.count()).toBe(1);
+  expect(await inspect.outbox.count()).toBe(outbox);
+  expect(await inspect.seasons.get(id)).toMatchObject({ jersey_number: '7' });
+
+  await expect(core.startSeason({ athleteId, sport: 'softball', startDate: '2026-10-30', jerseyNumber: '3' })).resolves.toEqual(expect.any(String));
+  expect(await inspect.seasons.count()).toBe(2);
+
+  await expect(core.startSeason({ athleteId, sport: 'basketball', startDate: '', jerseyNumber: '9' })).rejects.toThrow('A Season needs a start date');
+  expect(await inspect.seasons.count()).toBe(2);
+
+  // a date the pattern passes but Postgres refuses is refused too, and nothing is queued for it
+  const queued = await inspect.outbox.count();
+  await expect(core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-02-31', jerseyNumber: '9' })).rejects.toThrow(SEASON_NEEDS_DATE);
+  await expect(core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-13-01', jerseyNumber: '9' })).rejects.toThrow(SEASON_NEEDS_DATE);
+  expect(await inspect.seasons.count()).toBe(2);
+  expect(await inspect.outbox.count()).toBe(queued);
+  // 2028 is a leap year, so its 29th of February is a real day
+  await expect(core.startSeason({ athleteId, sport: 'basketball', startDate: '2028-02-29', jerseyNumber: '9' })).resolves.toEqual(expect.any(String));
+  expect(await inspect.seasons.count()).toBe(3);
+});
+
+test('an Athlete with no Game and a started Season has a zero season for that sport', async () => {
+  const { core, inspect } = setup(new Date(2026, 9, 30, 12));
+  // the Athlete has a number, so a blank Season number must not fall back to it
+  const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  const id = await core.startSeason({ athleteId, sport: 'softball', startDate: '2026-10-30', jerseyNumber: ' ' });
+
+  const feed = await core.gameFeed(athleteId);
+  expect(feed.seasons).toEqual([
+    { sport: 'softball', batting: expect.objectContaining({ atBats: 0, hits: 0 }), baserunning: { runs: 0, stolenBases: 0 }, id, startDate: '2026-10-30' },
+  ]);
+  expect(feed.games).toEqual([]);
+  expect(await inspect.seasons.get(id)).toMatchObject({ jersey_number: null });
+  expect((await core.home()).athlete?.numbers).toEqual({ basketball: '12', softball: null, baseball: '12' });
+  expect((await core.seasonSetup(athleteId)).numbers).toEqual({ basketball: '12', softball: '', baseball: '12' });
+});
+
+test('Practice Focus returns the same cards before and after a Season is started', async () => {
+  const t = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await t.core.addAthlete({ name: 'Casey' });
+  await finished(t, athleteId, '2026-10-21T18:00:00Z', (core, gameId) => splitAt(core, gameId, 3));
+  expect(await t.core.practiceFocus(athleteId)).toEqual([FREE_THROWS]);
+
+  await t.core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-25', jerseyNumber: '7' });
+  expect(await t.core.practiceFocus(athleteId)).toEqual([FREE_THROWS]);
+  expect(counted(await t.core.gameFeed(athleteId), 'basketball')).toBe(0);
+});
+
+test('a Game belongs to the Season with the latest start date on or before its date', async () => {
+  const { core, inspect } = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  const a = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-20', jerseyNumber: '5' });
+  const b = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-28', jerseyNumber: '7' });
+  for (const day of ['19', '25', '29']) await scoredOn(core, athleteId, `2026-10-${day}`);
+
+  const feed = await core.gameFeed(athleteId);
+  expect(feed.games.map((g) => [g.gameDate, g.season])).toEqual([['2026-10-29', b], ['2026-10-25', a], ['2026-10-19', undefined]]);
+  expect(feed.seasons.find((s) => s.sport === 'basketball')).toMatchObject({ id: b, line: { points: 1 } });
+  expect(counted(feed, 'basketball')).toBe(1);
+  expect((await core.home()).athlete?.numbers.basketball).toBe('7');
+
+  // two Seasons on one start date (two Phones offline): the one made later takes the Games
+  await inspect.seasons.add({ id: 'tie', athlete_id: athleteId, sport: 'basketball', start_date: '2026-10-28', jersey_number: '9', created_at: '2099-01-01T00:00:00.000Z', updated_at: '2099-01-01T00:00:00.000Z' });
+  expect((await core.gameFeed(athleteId)).games.find((g) => g.gameDate === '2026-10-29')?.season).toBe('tie');
+  expect((await core.home()).athlete?.numbers.basketball).toBe('9');
+});
+
+test('the Season form opens on today and each sport\'s last number', async () => {
+  const { core } = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  expect(await core.seasonSetup(athleteId)).toEqual({ startDate: '2026-10-30', numbers: { basketball: '12', softball: '12', baseball: '12' } });
+
+  await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-11-15', jerseyNumber: '7' });
+  expect((await core.seasonSetup(athleteId)).numbers).toEqual({ basketball: '7', softball: '12', baseball: '12' });
+
+  const sam = await core.addAthlete({ name: 'Sam' });
+  expect((await core.seasonSetup(sam)).numbers).toEqual({ basketball: '', softball: '', baseball: '' });
+});
+
+test('a started Season reaches the server and a second Phone', async () => {
+  const { core, server, inspect } = setup();
+  const athleteId = await core.addAthlete({ name: 'Casey' });
+  await signInWithCode(core, 'casey@example.com');
+  const id = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-01', jerseyNumber: '7' });
+  await core.flush();
+  expect((await core.sync()).notSynced).toBe(0);
+
+  const second = phoneOn(server);
+  await signInWithCode(second.core, 'casey@example.com');
+  expect(await second.inspect.seasons.get(id)).toEqual(await inspect.seasons.get(id));
+});
+
+test("a Member's Season goes up before it leaves, and Leave drops the Athlete's Seasons from its Phone", async () => {
+  const { core, server, inspect } = setup();
+  const athleteId = await core.addAthlete({ name: 'Casey' });
+  await signInWithCode(core, 'casey@example.com');
+  const token = await core.createInvite(athleteId);
+  const member = otherAccount(server);
+  await signInWithCode(member.core, 'sam@example.com');
+  await member.core.acceptInvite(token);
+
+  await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-01', jerseyNumber: '7' });
+  await core.flush();
+  await member.core.refresh();
+  expect(await member.inspect.seasons.count()).toBe(1);
+
+  // no flush before Leave: Leave uploads the Member's Season first, then drops the Athlete's Seasons
+  await member.core.startSeason({ athleteId, sport: 'softball', startDate: '2026-10-02', jerseyNumber: '3' });
+  await member.core.leave(athleteId);
+  expect(await member.inspect.seasons.count()).toBe(0);
+  expect(await member.inspect.outbox.count()).toBe(0);
+
+  await core.refresh();
+  expect(await inspect.seasons.count()).toBe(2);
+  expect(await inspect.seasons.toArray()).toEqual(expect.arrayContaining([expect.objectContaining({ sport: 'softball', jersey_number: '3' })]));
+});
+
+test('a Season for an Athlete the Phone does not hold is refused, and nothing is queued', async () => {
+  const { core, inspect } = setup(new Date(2026, 9, 30, 12));
+  await expect(core.startSeason({ athleteId: 'gone', sport: 'basketball', startDate: '2026-10-30', jerseyNumber: '7' })).rejects.toThrow('This Athlete is not on this Phone');
+  expect(await inspect.seasons.count()).toBe(0);
+  expect(await inspect.outbox.count()).toBe(0);
+});

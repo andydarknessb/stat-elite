@@ -297,3 +297,66 @@ test('a Member who leaves with rows still queued on the Athlete drops it and rec
   expect(await member.inspect.athletes.get(athleteId)).toBeUndefined();
   expect(await member.core.removedAthletes()).toEqual([]);
 });
+
+test('a Member starts a Season, and the Owner\'s Phone holds it after Sync', async () => {
+  const db = await schemaDatabase();
+  const owner = phone(db);
+  const member = phone(db);
+
+  await signIn(owner.core, 'casey@example.com');
+  const athleteId = await owner.core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  await settled(owner);
+  const token = await owner.core.createInvite(athleteId);
+
+  await signIn(member.core, 'sam@example.com');
+  await member.core.acceptInvite(token);
+  await member.core.refresh();
+  await settled(member);
+
+  // a start on the 1st is current in any time zone, where the clock reads the 29th or the 30th
+  const id = await member.core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-01', jerseyNumber: '7' });
+  await settled(member);
+  await owner.core.refresh();
+  await settled(owner);
+
+  expect(await owner.inspect.seasons.get(id)).toMatchObject({ athlete_id: athleteId, sport: 'basketball', start_date: '2026-10-01', jersey_number: '7' });
+  expect((await owner.core.home()).athlete?.numbers.basketball).toBe('7');
+});
+
+test('after the Owner deletes their Account, the Member who inherits the Athlete still holds its Season after Sync', async () => {
+  const db = await schemaDatabase();
+  const owner = phone(db);
+  const member = phone(db);
+
+  await signIn(owner.core, 'casey@example.com');
+  const athleteId = await owner.core.addAthlete({ name: 'Casey' });
+  const id = await owner.core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-01', jerseyNumber: '7' });
+  await settled(owner);
+  const token = await owner.core.createInvite(athleteId);
+
+  await signIn(member.core, 'sam@example.com');
+  await member.core.acceptInvite(token);
+  await member.core.refresh();
+  await settled(member);
+  expect(await member.inspect.seasons.get(id)).toMatchObject({ jersey_number: '7' });
+
+  await owner.core.deleteAccount();
+  await member.core.refresh();
+  await settled(member);
+
+  expect(await member.inspect.seasons.get(id)).toMatchObject({ jersey_number: '7' });
+  // the Athlete now belongs to the Member's own Account, so the Season it starts next uploads
+  const account = await member.core.phoneAccount();
+  expect(account).toMatchObject({ state: 'signed-in' });
+  expect(await member.inspect.athletes.get(athleteId)).toMatchObject({ owner_id: (account as { id: string }).id });
+
+  // a Phone that holds nothing reads the Season and the Athlete from the server, so both survived the deletion there
+  const fresh = phone(db);
+  await signIn(fresh.core, 'sam@example.com');
+  await settled(fresh);
+  expect(await fresh.inspect.seasons.get(id)).toMatchObject({ jersey_number: '7' });
+  expect(await fresh.inspect.athletes.get(athleteId)).toMatchObject({ owner_id: (account as { id: string }).id });
+
+  await member.core.startSeason({ athleteId, sport: 'softball', startDate: '2026-10-02', jerseyNumber: '3' });
+  await settled(member);
+});

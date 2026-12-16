@@ -12,7 +12,7 @@ grant usage on schema auth to authenticated;
 
 -- The migrations, in order, go here: docs/schema.test.ts puts supabase/migrations/ in place of this line.
 
-grant select, insert, update, delete on athletes, games, events to authenticated;
+grant select, insert, update, delete on athletes, games, events, seasons to authenticated;
 
 create function pg_temp.expect_fail(stmt text, why text) returns void language plpgsql as $$
 begin
@@ -512,6 +512,102 @@ begin
   update games set removed = true where id = '20000000-0000-0000-0000-0000000000d4';
   get diagnostics n = row_count;
   if n <> 1 then raise exception 'a Member should remove the Game it recorded with null totals, removed %', n; end if;
+end $$;
+reset role;
+
+-- ADR 0011: a started Season. Self-contained: Owner D has Athlete Sage, Member E joins it, and stranger F is no part of it.
+reset role;
+insert into auth.users values ('00000000-0000-0000-0000-0000000000d9'), ('00000000-0000-0000-0000-0000000000e9'), ('00000000-0000-0000-0000-0000000000f9');
+insert into athletes (id, owner_id, name) values ('10000000-0000-0000-0000-0000000000a9', '00000000-0000-0000-0000-0000000000d9', 'Sage');
+insert into members (athlete_id, member_id) values ('10000000-0000-0000-0000-0000000000a9', '00000000-0000-0000-0000-0000000000e9');
+
+-- The Owner starts a Season for its Athlete, and counts it.
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000d9', false);
+insert into seasons (id, owner_id, athlete_id, sport, start_date, jersey_number) values
+  ('50000000-0000-0000-0000-0000000000a1', '00000000-0000-0000-0000-0000000000d9', '10000000-0000-0000-0000-0000000000a9', 'basketball', '2026-10-30', '7');
+do $$
+declare n int;
+begin
+  select count(*) into n from seasons;
+  if n <> 1 then raise exception 'the Owner should see its 1 Season, saw %', n; end if;
+end $$;
+
+-- A Member sees the Season, starts one of its own, and edits the first one's number.
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000e9', false);
+do $$
+declare n int;
+begin
+  select count(*) into n from seasons;
+  if n <> 1 then raise exception 'a Member should see the 1 Season of its Athlete, saw %', n; end if;
+end $$;
+insert into seasons (id, owner_id, athlete_id, sport, start_date) values
+  ('50000000-0000-0000-0000-0000000000a2', '00000000-0000-0000-0000-0000000000d9', '10000000-0000-0000-0000-0000000000a9', 'softball', '2026-11-01');
+do $$
+declare n int;
+begin
+  update seasons set jersey_number = '11' where id = '50000000-0000-0000-0000-0000000000a1';
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'a Member should edit the Season of its Athlete, updated % rows', n; end if;
+  if (select jersey_number from seasons where id = '50000000-0000-0000-0000-0000000000a1') <> '11' then
+    raise exception 'a Member''s Season edit should read back';
+  end if;
+end $$;
+-- a Member cannot start a Season in a sport the schema does not know
+select pg_temp.expect_fail($$insert into seasons (id, owner_id, athlete_id, sport, start_date) values ('50000000-0000-0000-0000-0000000000a4', '00000000-0000-0000-0000-0000000000d9', '10000000-0000-0000-0000-0000000000a9', 'soccer', '2026-10-30')$$, 'a Season in soccer');
+
+-- A stranger sees no Season, starts none for the Athlete, and edits none.
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000f9', false);
+do $$
+declare n int;
+begin
+  select count(*) into n from seasons;
+  if n <> 0 then raise exception 'a stranger should see no Season, saw %', n; end if;
+end $$;
+select pg_temp.expect_fail($$insert into seasons (id, owner_id, athlete_id, sport, start_date) values ('50000000-0000-0000-0000-0000000000a3', '00000000-0000-0000-0000-0000000000d9', '10000000-0000-0000-0000-0000000000a9', 'basketball', '2026-10-30')$$, 'a stranger starting a Season for an Athlete it is no Member of');
+select pg_temp.expect_fail($$insert into seasons (id, owner_id, athlete_id, sport, start_date) values ('50000000-0000-0000-0000-0000000000a3', '00000000-0000-0000-0000-0000000000f9', '10000000-0000-0000-0000-0000000000a9', 'basketball', '2026-10-30')$$, 'a stranger naming itself Owner of another Owner''s Athlete');
+do $$
+declare n int;
+begin
+  update seasons set jersey_number = '99';
+  get diagnostics n = row_count;
+  if n <> 0 then raise exception 'a stranger updated % Seasons', n; end if;
+end $$;
+
+-- Read back as Owner D: the stranger's refused edits changed nothing, and both Seasons stand.
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000d9', false);
+do $$
+declare n int;
+begin
+  select count(*) into n from seasons;
+  if n <> 2 then raise exception 'the Owner should see its 2 Seasons, saw %', n; end if;
+  if (select jersey_number from seasons where id = '50000000-0000-0000-0000-0000000000a1') <> '11' then
+    raise exception 'a stranger''s update should leave the Season unchanged';
+  end if;
+end $$;
+reset role;
+
+-- A Season keeps its Athlete, as a Game does (ADR 0011). G owns Lane and is a Member of Sage, so row-level security alone would let it move Sage's Season to Lane.
+reset role;
+insert into auth.users values ('00000000-0000-0000-0000-0000000000a8');
+insert into athletes (id, owner_id, name) values ('10000000-0000-0000-0000-0000000000a8', '00000000-0000-0000-0000-0000000000a8', 'Lane');
+insert into members (athlete_id, member_id) values ('10000000-0000-0000-0000-0000000000a9', '00000000-0000-0000-0000-0000000000a8');
+
+-- The Owner has a second Athlete of its own, and still cannot move Sage's Season to it.
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000d9', false);
+insert into athletes (id, owner_id, name) values ('10000000-0000-0000-0000-0000000000a7', '00000000-0000-0000-0000-0000000000d9', 'Rowan');
+select pg_temp.expect_fail_with($$update seasons set athlete_id = '10000000-0000-0000-0000-0000000000a7' where id = '50000000-0000-0000-0000-0000000000a1'$$, 'a Season keeps its Athlete', 'the Owner moving its Season to another of its Athletes');
+
+-- G cannot move the Season to Lane, and the Season stays Sage's for its Owner.
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000a8', false);
+select pg_temp.expect_fail_with($$update seasons set athlete_id = '10000000-0000-0000-0000-0000000000a8', owner_id = '00000000-0000-0000-0000-0000000000a8' where id = '50000000-0000-0000-0000-0000000000a1'$$, 'a Season keeps its Athlete', 'a Member moving a Season to its own Athlete');
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000d9', false);
+do $$
+begin
+  if (select athlete_id from seasons where id = '50000000-0000-0000-0000-0000000000a1') <> '10000000-0000-0000-0000-0000000000a9' then
+    raise exception 'a Season should keep its Athlete, Sage';
+  end if;
 end $$;
 reset role;
 
