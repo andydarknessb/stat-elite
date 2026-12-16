@@ -90,7 +90,6 @@ export function createSync({ store, server, phone, others, chooseOpening }: {
     await store.outbox.delete(entry.seq!);
     return true;
   };
-  // whether an Outbox row names this Athlete
   const queuedOn = async (athleteId: string) => {
     for (const entry of await store.outbox.toArray()) {
       if ((await loadRow(entry))?.athleteId === athleteId) return true;

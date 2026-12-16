@@ -935,10 +935,12 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
           return { name: a.name, fate: 'deleted', games: await store.games.where('athlete_id').equals(a.id).and((g) => !g.removed).count() };
         }),
       );
+      // read before the photos are counted, as the Outbox always was here
+      const { notSynced } = await sync.status();
       return {
         athletes: fates,
         photos: await store.athletePhotos.where('athlete_id').anyOf(athletes.map((a) => a.id)).count(),
-        unsynced: (await sync.status()).notSynced,
+        unsynced: notSynced,
       };
     },
 
