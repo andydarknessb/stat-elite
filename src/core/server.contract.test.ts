@@ -327,6 +327,21 @@ for (const [adapter, makeBackend] of contract) {
       expect(await owner.download('seasons')).toMatchObject([{ jersey_number: '9' }]);
     });
 
+    test('a later edit of a removed Season brings it back, and an earlier one does not', async () => {
+      const owner = await signedIn(backend, 'casey@example.com');
+      const me = (await owner.session())!;
+      await owner.upload('athletes', athlete(me));
+      await owner.upload('seasons', season(me, { removed: false }));
+      await owner.upload('seasons', season(me, { removed: true, updated_at: '2026-10-30T19:00:00.000Z' }));
+      // an edit made before the removal is no later than it, so the removal stands
+      await owner.upload('seasons', season(me, { removed: false, jersey_number: '9', updated_at: '2026-10-30T18:30:00.000Z' }));
+      expect(await owner.download('seasons')).toMatchObject([{ removed: true, jersey_number: '7' }]);
+
+      // an edit made after the removal brings the Season back
+      await owner.upload('seasons', season(me, { removed: false, jersey_number: '9', updated_at: '2026-10-30T20:00:00.000Z' }));
+      expect(await owner.download('seasons')).toMatchObject([{ removed: false, jersey_number: '9' }]);
+    });
+
     test("deleting an Owner's account passes a shared Athlete's Seasons to the Member who joined first", async () => {
       const owner = await signedIn(backend, 'casey@example.com');
       const me = (await owner.session())!;

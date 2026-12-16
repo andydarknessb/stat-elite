@@ -3,7 +3,7 @@ import Dexie, { liveQuery } from 'dexie';
 import { AuthApiError, AuthRetryableFetchError } from '@supabase/supabase-js';
 import { expect, test, vi } from 'vitest';
 import type { CommandCore, LiveReads } from '../screenSeam';
-import { arcPreset, createAppCore, periodLabel, SEASON_EDIT_REFUSED, SEASON_REFUSED, type Base, type BacklogEntry, type GameFeed, type GameFormat } from './appCore';
+import { arcPreset, createAppCore, periodLabel, SEASON_EDIT_REFUSED, SEASON_NEEDS_DATE, SEASON_REFUSED, type Base, type BacklogEntry, type GameFeed, type GameFormat } from './appCore';
 import { HALF_COURT } from './court';
 import { backlogProblem } from './totals';
 import { gameLineText } from './words';
@@ -4704,6 +4704,16 @@ test('a second Season in the same sport on the same start date is refused, and t
 
   await expect(core.startSeason({ athleteId, sport: 'basketball', startDate: '', jerseyNumber: '9' })).rejects.toThrow('A Season needs a start date');
   expect(await inspect.seasons.count()).toBe(2);
+
+  // a date the pattern passes but Postgres refuses is refused too, and nothing is queued for it
+  const queued = await inspect.outbox.count();
+  await expect(core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-02-31', jerseyNumber: '9' })).rejects.toThrow(SEASON_NEEDS_DATE);
+  await expect(core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-13-01', jerseyNumber: '9' })).rejects.toThrow(SEASON_NEEDS_DATE);
+  expect(await inspect.seasons.count()).toBe(2);
+  expect(await inspect.outbox.count()).toBe(queued);
+  // 2028 is a leap year, so its 29th of February is a real day
+  await expect(core.startSeason({ athleteId, sport: 'basketball', startDate: '2028-02-29', jerseyNumber: '9' })).resolves.toEqual(expect.any(String));
+  expect(await inspect.seasons.count()).toBe(3);
 });
 
 test('an Athlete with no Game and a started Season has a zero season for that sport', async () => {
@@ -4880,6 +4890,11 @@ test("removing a Season puts its Games back in one season, and Home's number is 
   expect(await inspect.seasons.get(id)).toMatchObject({ removed: true });
   expect(await inspect.outbox.toArray()).toEqual(expect.arrayContaining([expect.objectContaining({ table: 'seasons', id })]));
 
+  // a Game the removed Season held falls back with it: its card marks the Athlete's own number, and its summary names no Season
+  const fallen = (await core.gameFeed(athleteId)).games.find((g) => g.gameDate === '2026-10-29')!.id;
+  expect((await core.gameCard(fallen))?.mark).toBe('12');
+  expect((await core.gameSummary(fallen))?.season).toBeUndefined();
+
   // a removed Season does not block its date: a new Season starts on the same day
   await expect(core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-28', jerseyNumber: '5' })).resolves.toEqual(expect.any(String));
   await expect(core.removeSeason(id)).rejects.toThrow('Only a started Season can be removed');
@@ -4903,6 +4918,10 @@ test('moving a Season onto another Season of its sport is refused', async () => 
   // its own date is no clash
   await expect(core.editSeason({ id: b, startDate: '2026-10-25', jerseyNumber: '8' })).resolves.toBeUndefined();
   await expect(core.editSeason({ id: b, startDate: '', jerseyNumber: '8' })).rejects.toThrow('A Season needs a start date');
+  // a date that is not a real day is refused, as the pattern alone would let it through
+  const beforeFeb = await inspect.seasons.get(b);
+  await expect(core.editSeason({ id: b, startDate: '2026-02-31', jerseyNumber: '7' })).rejects.toThrow('A Season needs a start date');
+  expect(await inspect.seasons.get(b)).toEqual(beforeFeb);
   await expect(core.editSeason({ id: 'missing', startDate: '2026-10-01', jerseyNumber: '' })).rejects.toThrow('Only a started Season can be edited');
 
   // a removed Season does not block either
@@ -4957,6 +4976,19 @@ test('a removed Season reaches a second Phone, which hides it', async () => {
   expect((await second.core.home()).athlete?.numbers.basketball).toBe('12');
   expect(await second.inspect.seasons.get(id)).toMatchObject({ removed: true });
   expect((await second.core.seasons(athleteId)).filter((entry) => entry.id !== undefined)).toEqual([]);
+});
+
+test('a Season this Phone starts or edits carries removed: false, so its upload says so', async () => {
+  const { core, inspect } = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  const id = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-01', jerseyNumber: '7' });
+  expect(await inspect.seasons.get(id)).toMatchObject({ removed: false });
+
+  await core.editSeason({ id, startDate: '2026-10-02', jerseyNumber: '8' });
+  expect(await inspect.seasons.get(id)).toMatchObject({ removed: false });
+
+  await core.removeSeason(id);
+  expect(await inspect.seasons.get(id)).toMatchObject({ removed: true });
 });
 
 // the Games tab's picker (ADR 0011): each sport's Seasons, the current one first, each counting its own Games
