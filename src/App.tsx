@@ -709,6 +709,12 @@ function HomeScreen({ athlete, next }: { athlete: AthleteFields; next: Home['nex
   const [tab, setTab] = useState<Tab>('home');
   // the finished Game whose summary is open, from either tab
   const [summary, setSummary] = useState<string>();
+  // a change of Athlete closes the forms that belong to the Athlete they were opened over; an Edit past Game belongs to its own Game
+  const [shown, setShown] = useState(athlete.id);
+  if (athlete.id !== shown) {
+    setShown(athlete.id);
+    if (form === 'edit' || form === 'setup' || (form === 'backlog' && !summary)) setForm(undefined);
+  }
   if (form === 'setup') {
     return <GameSetupForm athleteId={athlete.id} onCancel={() => setForm(undefined)} />;
   }
