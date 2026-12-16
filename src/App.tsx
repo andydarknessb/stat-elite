@@ -797,7 +797,8 @@ function SetupFields({ athleteId, setup, onCancel }: { athleteId: string; setup:
   const [gameDate, setGameDate] = useState(setup.gameDate);
   // a second tap before the Game shows on screen would start a second Game: run's block refuses it
   const { run, alert, busy } = useCommand();
-  const valid = opponent.trim() !== '' && gameDate !== '';
+  // a Game is recorded as it is played, so a date after today (the prefilled day) has no Start
+  const valid = opponent.trim() !== '' && gameDate !== '' && gameDate <= setup.gameDate;
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!valid) return;
@@ -846,7 +847,7 @@ function SetupFields({ athleteId, setup, onCancel }: { athleteId: string; setup:
         </label>
         <label>
           Date
-          <input type="date" value={gameDate} onChange={(e) => setGameDate(e.target.value)} required />
+          <input type="date" value={gameDate} max={setup.gameDate} onChange={(e) => setGameDate(e.target.value)} required />
         </label>
         <button className="primary" disabled={!valid || busy}>
           Start
