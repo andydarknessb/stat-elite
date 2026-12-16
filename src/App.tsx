@@ -707,7 +707,8 @@ function SeasonFields({ athleteId, season, setup, onDone, onCancel }: { athleteI
 
 /** Edit Athlete's Seasons: each sport's started Seasons newest first, then its first Season. A started one is edited (through onEdit) or removed after its confirm card; the first has neither. */
 function SeasonsList({ athleteId, onEdit }: { athleteId: string; onEdit: (season: SeasonEntry) => void }) {
-  const seasons = useLive((live) => live.seasons(athleteId), [athleteId]);
+  // optional: Edit Athlete renders without the list, so a refused read leaves the form up
+  const seasons = useLive((live) => live.seasons(athleteId), [athleteId], { optional: true });
   // nothing is removed until the confirm card's button is tapped, as Members' Remove asks first (#205)
   const [removing, setRemoving] = useState<{ id: string; name: string }>();
   // not block: a Remove that lands must leave the next one free to run while this list stays mounted
