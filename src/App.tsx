@@ -5,7 +5,7 @@ import {
   movesFrom,
   zoneOf,
   SCORE_MAX,
-  SEASON_REFUSED,
+  SEASON_REFUSALS,
   SIGN_OUT_REFUSED,
   type AppCore,
   type BacklogEntry,
@@ -582,7 +582,14 @@ function AthleteForm({ athlete, onDone }: { athlete?: AthleteFields; onDone?: ()
           <input type="file" accept="image/*" onChange={(e) => setPhoto(e.target.files?.[0])} />
         </label>
         {athlete && (
-          <button type="button" onClick={() => setStartingSeason(true)}>
+          // the Photo field unmounts with this form, so a photo still in state would save without showing: clear it
+          <button
+            type="button"
+            onClick={() => {
+              setPhoto(undefined);
+              setStartingSeason(true);
+            }}
+          >
             Start a new Season
           </button>
         )}
@@ -612,13 +619,15 @@ function SeasonFields({ athleteId, setup, onDone, onCancel }: { athleteId: strin
   const [startDate, setStartDate] = useState(setup.startDate);
   const [number, setNumber] = useState(setup.numbers.basketball);
   const { run, alert } = useCommand();
+  const [refusal, setRefusal] = useState<string>();
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (startDate === '') return;
     // a second tap before the Season is saved would start a second one: run's block refuses it
     run((core) => core.startSeason({ athleteId, sport, startDate, jerseyNumber: number }), {
       block: true,
-      message: SEASON_REFUSED,
+      // App Core's own sentence when it names the refusal; any other failure keeps the seam's default
+      onRefused: (error) => setRefusal(error instanceof Error && SEASON_REFUSALS.includes(error.message) ? error.message : undefined),
       onDone: () => onDone(),
     });
   };
@@ -650,7 +659,8 @@ function SeasonFields({ athleteId, setup, onDone, onCancel }: { athleteId: strin
           <input value={number} onChange={(e) => setNumber(e.target.value)} inputMode="numeric" autoComplete="off" />
         </label>
         {/* above the buttons, as AthleteForm places it: the alert sits directly above Save, where a Recorder reaching Save reads it */}
-        {alert && <p role="alert">{alert}</p>}
+        {/* refused for a reason App Core names, its sentence; otherwise the seam's default */}
+        {alert && <p role="alert">{refusal ?? alert}</p>}
         <button className="primary">Save</button>
         <button type="button" onClick={onCancel}>
           Cancel
@@ -865,7 +875,9 @@ function HomeScreen({ athlete, next }: { athlete: AthleteFields; next: Home['nex
           athleteId={athlete.id}
           onOpen={setSummary}
           onShow={(shownSport) =>
-            setShown((was) => (was?.athleteId === athlete.id && was.sport === shownSport ? was : { athleteId: athlete.id, sport: shownSport }))
+            shownSport === undefined
+              ? setShown(undefined)
+              : setShown((was) => (was?.athleteId === athlete.id && was.sport === shownSport ? was : { athleteId: athlete.id, sport: shownSport }))
           }
         />
         {/* keyed by Athlete: a switch remounts the link and the Members, so neither keeps the last Athlete's */}
@@ -1050,13 +1062,15 @@ function ResultRow({ game, onOpen }: { game: FeedGame; onOpen: (gameId: string) 
 }
 
 /** Home's season card, shown once the Athlete has a finished Game or a started Season, then its three most recent finished Games as result rows. */
-function SeasonAndRecent({ athleteId, onOpen, onShow }: { athleteId: string; onOpen: (gameId: string) => void; onShow: (sport: Season['sport'] | null) => void }) {
+function SeasonAndRecent({ athleteId, onOpen, onShow }: { athleteId: string; onOpen: (gameId: string) => void; onShow: (sport: Season['sport'] | null | undefined) => void }) {
   const feed = useLive((live) => live.gameFeed(athleteId), [athleteId]);
   const card = feed !== undefined && feed !== null && (feed.games.length > 0 || feed.seasons.some((s) => s.id));
   // the card reports its own sport; once the feed has loaded with no card, null tells Home the Athlete's own number is the one beside it
   useEffect(() => {
     if (feed && !card) onShow(null);
   }, [feed === undefined || feed === null, card]);
+  // leaving Home withdraws the report, so the number waits for the next one
+  useEffect(() => () => onShow(undefined), []);
   if (!feed) return null;
   return (
     <>
