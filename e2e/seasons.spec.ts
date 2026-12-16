@@ -137,6 +137,7 @@ test('Remove on the started Season leaves the first Season\'s row, and Home show
   const list = page.getByRole('region', { name: 'Seasons' });
   await list.getByRole('button', { name: /^Remove Basketball/ }).click();
   await expect(page.getByText(/^Remove Basketball \w{3} \d{4} to now\? Its Games go back into the Season before it\.$/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Remove Season' })).toBeInViewport();
   await expect(list.getByRole('listitem')).toHaveCount(2);
   await page.getByRole('button', { name: 'Remove Season' }).click();
   // the confirm card closes with the Season, so the Cancel below is the Edit Athlete form's alone
@@ -232,4 +233,35 @@ test('moving a Season onto another Season\'s start date is refused with its own 
   await page.getByRole('button', { name: 'Cancel' }).click();
   await expect(page.getByRole('heading', { name: 'Edit Athlete' })).toBeVisible();
   await expect(list.getByRole('listitem').filter({ hasText: '#5' })).toHaveCount(1);
+});
+
+test('the confirm card opens in view under the row it belongs to, however long the list', async ({ page }) => {
+  await addFirstAthlete(page, { number: '12' });
+  await recordSoftballGame(page, 'Casey', day(1));
+  await recordBasketballGame(page, day(1));
+  // three basketball Seasons on three dates (today's by the helper, two by hand), and a softball one today
+  await startSeason(page, { number: '7' });
+  await page.getByRole('button', { name: 'Edit' }).click();
+  await page.getByRole('button', { name: 'Start a new Season' }).click();
+  await page.getByLabel('Start date').fill(day(2));
+  await page.getByLabel('Number').fill('5');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Edit' }).click();
+  await page.getByRole('button', { name: 'Start a new Season' }).click();
+  await page.getByLabel('Start date').fill(day(4));
+  await page.getByLabel('Number').fill('4');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await startSeason(page, { sport: 'softball', number: '3' });
+
+  await page.getByRole('button', { name: 'Edit' }).click();
+  const list = page.getByRole('region', { name: 'Seasons' });
+  await expect(list.getByRole('listitem')).toHaveCount(6);
+  const first = list.getByRole('listitem').nth(0);
+  await first.getByRole('button', { name: /^Remove Basketball/ }).click();
+  await expect(page.getByRole('button', { name: 'Remove Season' })).toBeInViewport();
+  await expect(first).toContainText('Its Games go back into the Season before it.');
+  await expect(page.getByRole('button', { name: 'Keep Season' })).toBeInViewport();
+
+  await page.getByRole('button', { name: 'Keep Season' }).click();
+  await expect(list.getByRole('listitem')).toHaveCount(6);
 });

@@ -735,21 +735,28 @@ function SeasonsList({ athleteId, onEdit }: { athleteId: string; onEdit: (season
                   </button>
                 </>
               )}
+              {/* the card opens in its own row, so the row whose Remove was tapped is on screen with it */}
+              {open && open.id === id && (
+                <RemoveSeasonCard season={open} onDone={() => setRemoving(undefined)} onCancel={() => setRemoving(undefined)} />
+              )}
             </li>
           );
         })}
       </ul>
-      {/* the confirm card sits where Members' does: under the list, keyed by its Season */}
-      {open && <RemoveSeasonCard key={open.id} season={open} onDone={() => setRemoving(undefined)} onCancel={() => setRemoving(undefined)} />}
     </section>
   );
 }
 
-/** The confirm card for one Season's Remove, as Members' Remove card asks first. Its own blocked command: a second tap before the card closes is refused, not run twice, and nothing carries over to another Season. */
+/** The confirm card for one Season's Remove, opened in that Season's row as Members' Remove card asks first. Its own blocked command: a second tap before the card closes is refused, not run twice, and nothing carries over to another Season. */
 function RemoveSeasonCard({ season, onDone, onCancel }: { season: { id: string; name: string }; onDone: () => void; onCancel: () => void }) {
   const { run, alert } = useCommand();
+  const card = useRef<HTMLElement>(null);
+  // once, when the card opens: focus scrolls a row that is partly off screen into view, and lands a keyboard or screen-reader user on the card
+  useEffect(() => {
+    card.current?.focus();
+  }, []);
   return (
-    <section className="card">
+    <section ref={card} tabIndex={-1} aria-label={`Remove ${season.name}?`} className="card">
       <p>{`Remove ${season.name}? Its Games go back into the Season before it.`}</p>
       <button type="button" onClick={() => run((core) => core.removeSeason(season.id), { block: true, onDone })}>
         Remove Season

@@ -4989,3 +4989,25 @@ test('a Season this Phone starts or edits carries removed: false, so its upload 
   await core.removeSeason(id);
   expect(await inspect.seasons.get(id)).toMatchObject({ removed: true });
 });
+
+test('a Season that shares its start date with another keeps its date and takes a new number', async () => {
+  const { core, inspect } = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  const a = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-20', jerseyNumber: '5' });
+  // the twin a second Phone started on the same date, as its download left it
+  await inspect.seasons.add({ id: 'twin', athlete_id: athleteId, sport: 'basketball', start_date: '2026-10-20', jersey_number: '6', removed: false, created_at: '2099-01-01T00:00:00.000Z', updated_at: '2099-01-01T00:00:00.000Z' });
+  const c = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-25', jerseyNumber: '3' });
+
+  // keeping its date saves, beside the twin
+  await expect(core.editSeason({ id: a, startDate: '2026-10-20', jerseyNumber: '8' })).resolves.toBeUndefined();
+  expect(await inspect.seasons.get(a)).toMatchObject({ start_date: '2026-10-20', jersey_number: '8' });
+  await expect(core.editSeason({ id: 'twin', startDate: '2026-10-20', jerseyNumber: '9' })).resolves.toBeUndefined();
+
+  // a move onto the twins' date is still refused, and the Season does not change
+  const before = await inspect.seasons.get(c);
+  await expect(core.editSeason({ id: c, startDate: '2026-10-20', jerseyNumber: '1' })).rejects.toThrow(SEASON_EDIT_REFUSED);
+  expect(await inspect.seasons.get(c)).toEqual(before);
+
+  // a move away from the shared date saves
+  await expect(core.editSeason({ id: a, startDate: '2026-10-21', jerseyNumber: '8' })).resolves.toBeUndefined();
+});
