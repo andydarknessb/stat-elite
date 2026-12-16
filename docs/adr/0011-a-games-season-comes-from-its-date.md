@@ -10,7 +10,7 @@ A parent starts a new Season when the Athlete's season turns over, often with a 
 ## Consequences
 
 - Editing a Season's start date, or removing a Season, moves Games between Seasons without touching a Game row. Editing a Backlogged Game's date can move it too.
-- An Athlete who plays two sports shares one number across both first Seasons until a Season is started in one of them.
+- An Athlete who plays two sports has one number across both first Seasons. A sport gets a number of its own only when a Season is started in it.
 - Two Phones that are offline can each start a Season in the same sport. Both rows stand until someone removes one.
 - A Phone running a build from before Seasons shows each sport as one stretch, with the Athlete's number on every Game.
 - `docs/plan.md` cut "Season date boundaries" from v1. This decision lifts that cut.
