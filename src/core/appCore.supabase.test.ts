@@ -459,3 +459,60 @@ test("an edit stamped after another Phone's removal brings the Season back on ev
     expect((await core.home()).athlete?.numbers.softball).toBe('12');
   }
 });
+
+// the Owner starts a Season, and its stored row is then left the way a build from before removals left it: no removed value.
+// The Member accepts the Invite and holds the Season; the Owner's Phone stays un-synced from here on.
+async function ownerStartsAndMemberHolds(db: PGlite) {
+  const owner = phoneAt(db, '2026-10-30T10:00:00Z');
+  const member = phoneAt(db, '2026-10-30T11:00:00Z');
+  const fresh = phoneAt(db, '2026-10-30T15:00:00Z');
+
+  await signIn(owner.core, 'casey@example.com');
+  const athleteId = await owner.core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  const id = await owner.core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-01', jerseyNumber: '7' });
+  await settled(owner);
+  await owner.inspect.seasons.where('id').equals(id).modify((row) => {
+    delete row.removed;
+  });
+  expect(await owner.inspect.seasons.get(id)).not.toHaveProperty('removed');
+  const token = await owner.core.createInvite(athleteId);
+
+  await signIn(member.core, 'sam@example.com');
+  await member.core.acceptInvite(token);
+  await member.core.refresh();
+  await settled(member);
+  return { owner, member, fresh, athleteId, id };
+}
+
+test("a Season a Phone holds from before removals, with no removed value, is brought back by its later edit on every Phone", async () => {
+  const db = await schemaDatabase();
+  const { owner, member, fresh, athleteId, id } = await ownerStartsAndMemberHolds(db);
+
+  // the Member removes the Season at 11:00; the Owner, not yet synced, edits it at 12:00
+  await member.core.removeSeason(id);
+  await settled(member);
+  owner.clock.at = '2026-10-30T12:00:00Z';
+  await owner.core.editSeason({ id, startDate: '2026-10-01', jerseyNumber: '8' });
+  await settled(owner);
+
+  await member.core.refresh();
+  await owner.core.refresh();
+  await settled(member, owner);
+  await signIn(fresh.core, 'casey@example.com');
+  for (const { core } of [member, owner, fresh]) {
+    expect((await core.home()).athlete?.numbers.basketball).toBe('8');
+    expect(await core.seasons(athleteId)).toEqual(expect.arrayContaining([expect.objectContaining({ id, startDate: '2026-10-01', number: '8' })]));
+  }
+});
+
+test("a Season a Phone holds from before removals, with no removed value, is hidden on the Owner's Phone when a Member removes it and the Owner does not edit", async () => {
+  const db = await schemaDatabase();
+  const { owner, member, athleteId, id } = await ownerStartsAndMemberHolds(db);
+
+  await member.core.removeSeason(id);
+  await settled(member);
+  await owner.core.refresh();
+  await settled(owner);
+  expect((await owner.core.home()).athlete?.numbers.basketball).toBe('12');
+  expect((await owner.core.seasons(athleteId)).filter((entry) => entry.id !== undefined)).toEqual([]);
+});

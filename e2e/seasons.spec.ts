@@ -185,7 +185,7 @@ test('editing a Season changes its number in the list and on Home', async ({ pag
   await expect(page.getByText('#9', { exact: true })).toBeVisible();
 });
 
-test('Keep it leaves the Season in the list', async ({ page }) => {
+test('Keep Season leaves the Season in the list', async ({ page }) => {
   await addFirstAthlete(page, { number: '12' });
   await startSeason(page, { number: '7' });
   await expect(page.getByText('#7', { exact: true })).toBeVisible();
@@ -194,11 +194,17 @@ test('Keep it leaves the Season in the list', async ({ page }) => {
   const list = page.getByRole('region', { name: 'Seasons' });
   await list.getByRole('button', { name: /^Remove Basketball/ }).click();
   await expect(page.getByText('Its Games go back into the Season before it.')).toBeVisible();
-  // the card's Cancel is the one inside the Seasons region: the Edit Athlete form's Cancel is outside it
-  await list.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('button', { name: 'Keep Season' }).click();
   await expect(page.getByText('Its Games go back into the Season before it.')).toHaveCount(0);
   await expect(list.getByRole('listitem')).toHaveCount(2);
   await expect(list.getByRole('button', { name: 'Remove Season' })).toHaveCount(0);
+
+  // the Season is still there: its row's Remove opens the card again, and Remove Season removes it with no alert
+  await list.getByRole('button', { name: /^Remove Basketball/ }).click();
+  await page.getByRole('button', { name: 'Remove Season' }).click();
+  // this Athlete has no Game, so with its one started Season removed the sport has no Season to list
+  await expect(list).toHaveCount(0);
+  await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
 test('moving a Season onto another Season\'s start date is refused with its own words', async ({ page }) => {
