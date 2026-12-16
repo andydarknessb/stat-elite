@@ -1,13 +1,13 @@
 import { createClient, isAuthRetryableFetchError, type SupabaseClient } from '@supabase/supabase-js';
-import type { AthleteRow, EventRow, GameRow } from './store';
+import type { AthleteRow, EventRow, GameRow, SeasonRow } from './store';
 
 /** The tables the outbox uploads: an Athlete before its Game, a Game before its Events (ADR 0001). */
-export type SyncedTable = 'athletes' | 'games' | 'events';
+export type SyncedTable = 'athletes' | 'games' | 'events' | 'seasons';
 
 /** A row of each synced table as the server returns it. */
-export type SyncedRow = { athletes: AthleteRow; games: GameRow; events: EventRow };
+export type SyncedRow = { athletes: AthleteRow; games: GameRow; events: EventRow; seasons: SeasonRow };
 
-/** A row as the outbox uploads it. `updated_at` is set on Athletes and Games, where the latest edit wins. */
+/** A row as the outbox uploads it. `updated_at` is set on Athletes, Games and Seasons, where the latest edit wins. */
 export type UploadRow = { id: string; owner_id?: string; updated_at?: string; game_id?: string; seq?: number };
 
 /** The stand-in's copy of a row: the Athlete a Game or Event belongs to is what Member access checks. */
@@ -91,7 +91,12 @@ const NativePromise = Promise;
  * The top-level object is one phone's session; `phone()` makes another, on the same rows, Invites and Members.
  */
 export function createStandInServer(reachable: () => boolean = () => globalThis.navigator?.onLine ?? true) {
-  const rows: Record<SyncedTable, Map<string, StoredRow>> = { athletes: new Map(), games: new Map(), events: new Map() };
+  const rows: Record<SyncedTable, Map<string, StoredRow>> = {
+    athletes: new Map(),
+    games: new Map(),
+    events: new Map(),
+    seasons: new Map(),
+  };
   const uploads: string[] = [];
   const invites = new Map<string, { athlete_id: string; owner_id: string; expires: number; used_by?: string }>();
   // `${athleteId} ${memberId}` for each Member, with when it joined and the email it accepted with
@@ -101,9 +106,13 @@ export function createStandInServer(reachable: () => boolean = () => globalThis.
   const reach = () => {
     if (!reachable()) throw new Error('The server cannot be reached');
   };
-  // the Athlete a row belongs to: an Athlete is its own, a Game names it, an Event's Game does
+  // the Athlete a row belongs to: an Athlete is its own, a Game or Season names it, an Event's Game does
   const athleteOf = (table: SyncedTable, row: StoredRow): string | undefined =>
-    table === 'athletes' ? row.id : table === 'games' ? row.athlete_id : rows.games.get(row.game_id ?? '')?.athlete_id;
+    table === 'athletes'
+      ? row.id
+      : table === 'games' || table === 'seasons'
+        ? row.athlete_id
+        : rows.games.get(row.game_id ?? '')?.athlete_id;
 
   const phone = () => {
     let account: string | undefined;
@@ -150,7 +159,7 @@ export function createStandInServer(reachable: () => boolean = () => globalThis.
         if (table === 'events' && !copy && [...rows.events.values()].some((e) => e.game_id === row.game_id && e.seq === row.seq)) {
           throw new RowRefused('23505', 'duplicate key value violates unique constraint "events_game_id_seq_key"');
         }
-        // an Event is never edited, so a repeat changes nothing; an Athlete or Game keeps the newer copy
+        // an Event is never edited, so a repeat changes nothing; an Athlete, Game or Season keeps the newer copy
         if (!copy || (table !== 'events' && (copy.updated_at ?? '') <= (row.updated_at ?? ''))) rows[table].set(row.id, row);
         uploads.push(`${table}:${row.id}`);
       },
@@ -220,7 +229,7 @@ export function createStandInServer(reachable: () => boolean = () => globalThis.
       async deleteAccount() {
         reach();
         if (account === undefined) throw new Error('Sign in before deleting the account');
-        // ADR 0004: an Athlete with Members passes, with its Games and Events, to the Member who joined first, and that Member's membership ends
+        // ADR 0004: an Athlete with Members passes, with its Games, Events and Seasons, to the Member who joined first, and that Member's membership ends
         for (const [athleteId, row] of rows.athletes) {
           const [first] = [...members]
             .filter(([key]) => key.startsWith(`${athleteId} `))
@@ -230,15 +239,15 @@ export function createStandInServer(reachable: () => boolean = () => globalThis.
           row.owner_id = heir;
           // stamped, so the heir's phone takes the new owner at its next download (latest edit wins, ADR 0001)
           row.updated_at = new Date().toISOString();
-          for (const table of ['games', 'events'] as const) {
+          for (const table of ['games', 'events', 'seasons'] as const) {
             for (const stored of rows[table].values()) if (athleteOf(table, stored) === athleteId) stored.owner_id = heir;
           }
           members.delete(first[0]);
         }
-        // what removing the auth user then cascades to: the account's Athletes still unshared, with their Games and Events, its Invites, and its memberships
+        // what removing the auth user then cascades to: the account's Athletes still unshared, with their Games, Events and Seasons, its Invites, and its memberships
         const owned = new Set([...rows.athletes].filter(([, row]) => row.owner_id === account).map(([id]) => id));
         for (const id of owned) rows.athletes.delete(id);
-        for (const table of ['games', 'events'] as const) {
+        for (const table of ['games', 'events', 'seasons'] as const) {
           for (const [id, row] of rows[table]) if (row.owner_id === account) rows[table].delete(id);
         }
         // the Games a Member recorded stay with the Athlete; only their link to the deleted Recorder is cleared (ADR 0004)

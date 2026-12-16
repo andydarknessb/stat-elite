@@ -33,10 +33,12 @@ type StartOptions = {
   threePointers?: 'On' | 'Off';
   /** The Button Size, set in Settings before the Game starts. */
   buttonSize?: 'Compact' | 'Bleacher';
+  /** The Game's date in Game setup, YYYY-MM-DD; left as today when not given. */
+  date?: string;
 };
 
 /** Starts a Game from Home, basketball unless a sport is given, and waits for its live screen. */
-export async function startGame(page: Page, { sport = 'basketball', periodFormat, opponent, threePointers, buttonSize }: StartOptions = {}) {
+export async function startGame(page: Page, { sport = 'basketball', periodFormat, opponent, threePointers, buttonSize, date }: StartOptions = {}) {
   if (buttonSize) {
     await page.getByRole('button', { name: 'Settings' }).click();
     await page.getByRole('group', { name: 'Button Size' }).getByRole('button', { name: buttonSize, exact: true }).click();
@@ -48,6 +50,7 @@ export async function startGame(page: Page, { sport = 'basketball', periodFormat
   if (periodFormat) await page.getByLabel('Period format').selectOption(periodFormat);
   if (opponent) await page.getByLabel('Opponent', { exact: true }).fill(opponent);
   if (threePointers) await page.getByLabel('Three-pointers').selectOption(threePointers);
+  if (date) await page.getByLabel('Date').fill(date);
   await page.getByRole('button', { name: 'Start', exact: true }).click();
   if (sport === 'basketball') await expect(page.getByRole('button', { name: /^STL/ })).toBeVisible();
   else await expect(page.getByText('Inn 1', { exact: true })).toBeVisible();
@@ -91,8 +94,8 @@ export async function openSummary(page: Page) {
 }
 
 /** A whole basketball Game: one made 2, a made Free Throw, an offensive rebound and an assist, ending 3–0. Ends on Home. */
-export async function recordBasketballGame(page: Page) {
-  await startGame(page);
+export async function recordBasketballGame(page: Page, date?: string) {
+  await startGame(page, { date });
   await page.getByRole('button', { name: 'Sub In' }).click();
   await tapCourt(page, 50, 11);
   await page.getByRole('group', { name: 'Shot result' }).getByRole('button', { name: 'MAKE' }).click();
@@ -107,8 +110,8 @@ export async function recordBasketballGame(page: Page) {
 }
 
 /** A whole softball Game: one double with 2 RBI, ending 3–1 with the Athlete named `athlete`. Ends on Home. */
-export async function recordSoftballGame(page: Page, athlete = 'Casey') {
-  await startGame(page, { sport: 'softball' });
+export async function recordSoftballGame(page: Page, athlete = 'Casey', date?: string) {
+  await startGame(page, { sport: 'softball', date });
   await page.getByRole('button', { name: '2B', exact: true }).click();
   await page.getByRole('button', { name: '2 RBI' }).click();
   await page.getByRole('button', { name: 'End Game' }).click();

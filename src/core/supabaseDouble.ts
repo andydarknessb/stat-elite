@@ -27,7 +27,7 @@ export async function schemaDatabase(): Promise<PGlite> {
       .map((file) => readFileSync(new URL(file, MIGRATIONS), 'utf8'))
       .join(''),
   );
-  await db.exec('grant select, insert, update, delete on athletes, games, events to authenticated;');
+  await db.exec('grant select, insert, update, delete on athletes, games, events, seasons to authenticated;');
   return db;
 }
 

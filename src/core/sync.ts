@@ -1,5 +1,5 @@
 import type { Table } from 'dexie';
-import type { AthleteRow, EventRow, GameRow, OutboxRow, Store } from './store';
+import type { AthleteRow, EventRow, GameRow, OutboxRow, SeasonRow, Store } from './store';
 import { RowRefused, type Server, type SyncedTable, type UploadRow } from './server';
 import type { createPhoneAccount } from './phoneAccount';
 import type { createOtherPhones } from './otherPhones';
@@ -16,6 +16,8 @@ const pick = <T, K extends keyof T>(row: T, keys: K[]): Pick<T, K> => Object.fro
 const athleteOf = (row: AthleteRow): AthleteRow => pick(row, ['id', 'owner_id', 'name', 'jersey_number', 'created_at', 'updated_at']);
 const gameOf = (row: GameRow): GameRow =>
   pick(row, ['id', 'athlete_id', 'sport', 'period_format', 'opponent_name', 'game_date', 'created_at', 'updated_at', 'recorded_by', 'totals', 'removed', 'three_pointers']);
+const seasonOf = (row: SeasonRow): SeasonRow =>
+  pick(row, ['id', 'athlete_id', 'sport', 'start_date', 'jersey_number', 'created_at', 'updated_at', 'removed']);
 const eventOf = (row: EventRow): EventRow =>
   pick(row, [
     'id', 'game_id', 'seq', 'client_ts', 'period', 'type', 'retracts_id', 'court_x', 'court_y', 'shot_value', 'made', 'team_score', 'opponent_score', 'outcome', 'rbi', 'pitch', 'base', 'stolen',
@@ -23,7 +25,7 @@ const eventOf = (row: EventRow): EventRow =>
 
 // the downloaded rows the phone does not hold yet, given what the store already has under their ids
 const lacking = <T>(rows: T[], held: (T | undefined)[]): T[] => rows.filter((_, i) => held[i] === undefined);
-// latest edit wins (ADR 0001): a downloaded Athlete or Game replaces the phone's copy only when its edit is later
+// latest edit wins (ADR 0001): a downloaded Athlete, Game or Season replaces the phone's copy only when its edit is later
 const later = (row: { updated_at: string }, held?: { updated_at: string }) =>
   !held || Date.parse(row.updated_at) > Date.parse(held.updated_at);
 
@@ -53,17 +55,22 @@ export function createSync({ store, server, phone, others, chooseOpening }: {
       const game = await store.games.get(id);
       return game && { row: game, athleteId: game.athlete_id };
     }
+    if (table === 'seasons') {
+      const season = await store.seasons.get(id);
+      return season && { row: season, athleteId: season.athlete_id };
+    }
     const event = await store.events.get(id);
     return event && { row: event, athleteId: (await store.games.get(event.game_id))?.athlete_id };
   };
 
   // the tables a download or a drop writes together, so each runs in one transaction over them
-  const phoneRows = [store.athletes, store.athletePhotos, store.games, store.events, store.settings];
-  // drops Athletes the phone no longer shares: their Games, Events, photo and marker go with them
+  const phoneRows = [store.athletes, store.athletePhotos, store.games, store.events, store.seasons, store.settings];
+  // drops Athletes the phone no longer shares: their Games, Events, Seasons, photo and marker go with them
   const dropAthletes = async (ids: string[]) => {
     const gone = new Set(await store.games.where('athlete_id').anyOf(ids).primaryKeys());
     await store.events.filter((e) => gone.has(e.game_id)).delete();
     await store.games.bulkDelete([...gone]);
+    await store.seasons.where('athlete_id').anyOf(ids).delete();
     await store.athletePhotos.bulkDelete(ids);
     await store.athletes.bulkDelete(ids);
     await others.forgetAthletes(ids, [...gone]);
@@ -97,16 +104,17 @@ export function createSync({ store, server, phone, others, chooseOpening }: {
     return false;
   };
 
-  // Brings the account's rows down: Athletes and Games the phone lacks or holds an older edit of, Events it lacks.
+  // Brings the account's rows down: Athletes, Games and Seasons the phone lacks or holds an older edit of, Events it lacks.
   // Fetched before the transaction, since Dexie cannot span the network. Nothing here is queued for upload.
   // `leaving` is the Athlete a Member's own Leave drops: its drop records no removal.
   // shortcut: every visible Event is fetched on each sign-in, launch and reconnect, not only the missing ones, fine for one child's Games; upgrade with a per-Game seq cursor when a season's Events get slow to fetch
   const bringDown = async (leaving?: string) => {
     const before = await server.session();
-    const [athletes, games, events] = await Promise.all([
+    const [athletes, games, events, seasons] = await Promise.all([
       server.download('athletes'),
       server.download('games'),
       server.download('events'),
+      server.download('seasons'),
     ]);
     // the Members of each Athlete this account owns, read before the session check below: a Session that ends during a read reads as none, and the check drops it
     const owned = before === undefined ? [] : athletes.filter((a) => a.owner_id === before);
@@ -150,6 +158,10 @@ export function createSync({ store, server, phone, others, chooseOpening }: {
       // a Game this phone lacks was recorded by another phone (ADR 0009), so it is marked; a row the phone holds never is
       await others.markReceived(lacking(gameRows, gameHeld).map((r) => r.id));
       await store.games.bulkPut(gameRows.filter((r, i) => later(r, gameHeld[i])));
+      // a Season is not a recording, so it is never marked received
+      const seasonRows = seasons.map(seasonOf);
+      const seasonHeld = await store.seasons.bulkGet(seasonRows.map((r) => r.id));
+      await store.seasons.bulkPut(seasonRows.filter((r, i) => later(r, seasonHeld[i])));
       // an Event never changes, so the phone takes only the ones it lacks
       const eventRows = events.map(eventOf);
       await store.events.bulkAdd(lacking(eventRows, await store.events.bulkGet(eventRows.map((r) => r.id))));
@@ -199,7 +211,6 @@ export function createSync({ store, server, phone, others, chooseOpening }: {
       if (!(await sendEntry(entry))) return;
     }
   };
-
   // one task at a time, each starting after the one before it has finished: a drain, or the account's deletion
   let draining: Promise<unknown> = Promise.resolve();
   const exclusive = <T>(task: () => Promise<T>): Promise<T> => {
