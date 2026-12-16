@@ -2,6 +2,11 @@ import { expect, test } from '@playwright/test';
 import { addFirstAthlete } from './recorder';
 
 const today = () => new Date().toLocaleDateString('en-CA');
+const tomorrow = () => {
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  return d.toLocaleDateString('en-CA');
+};
 
 test('Start Game opens setup, Start opens the live screen, and the next setup is prefilled from that Game', async ({ page }) => {
   await addFirstAthlete(page);
@@ -56,4 +61,17 @@ test('a baseball Game is set up in innings, and Cancel starts nothing', async ({
   await page.getByLabel('Sport').selectOption('baseball');
   await page.getByRole('button', { name: 'Start', exact: true }).click();
   await expect(page.getByRole('group', { name: 'Outcome' })).toBeVisible();
+});
+
+test('Game setup has no Date after today: Start is disabled for tomorrow and enabled for today', async ({ page }) => {
+  await addFirstAthlete(page);
+  await page.getByRole('button', { name: 'Start Game' }).click();
+  await page.getByLabel('Opponent').fill('Hawks');
+  const start = page.getByRole('button', { name: 'Start', exact: true });
+
+  await expect(page.getByLabel('Date')).toHaveAttribute('max', today());
+  await page.getByLabel('Date').fill(tomorrow());
+  await expect(start).toBeDisabled();
+  await page.getByLabel('Date').fill(today());
+  await expect(start).toBeEnabled();
 });

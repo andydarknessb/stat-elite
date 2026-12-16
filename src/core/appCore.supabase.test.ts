@@ -72,7 +72,7 @@ test('an Owner and a Member record through the real adapter over the double: not
   await owner.core.endGame(basketball, { teamScore: 41, opponentScore: 37 });
   await settled(owner, member);
 
-  const softball = await member.core.startGame({ athleteId, opponentName: 'Rams', gameDate: '2026-10-31', sport: 'softball', periodFormat: 'innings' });
+  const softball = await member.core.startGame({ athleteId, opponentName: 'Rams', gameDate: '2026-10-30', sport: 'softball', periodFormat: 'innings' });
   await settled(owner, member);
   await member.core.recordPitch(softball, 'ball');
   await settled(owner, member);

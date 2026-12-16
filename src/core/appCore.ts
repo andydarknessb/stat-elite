@@ -582,6 +582,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
     }: { athleteId: string; opponentName: string; gameDate: string; threePointers?: boolean } & GameFormat): Promise<string> {
       const opponent = opponentName.trim();
       if (!opponent || !/^\d{4}-\d{2}-\d{2}$/.test(gameDate)) throw new Error('A Game needs an Opponent and a date');
+      if (gameDate > localDate(clock())) throw new Error("A Game can't be dated after today.");
       const id = crypto.randomUUID();
       const date = clock();
       // the signed-in account records the Game; a signed-out phone's Game takes its Recorder at sign-in
