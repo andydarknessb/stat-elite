@@ -5,6 +5,8 @@ import {
   movesFrom,
   zoneOf,
   SCORE_MAX,
+  SEASON_EDIT_REFUSALS,
+  SEASON_REFUSALS,
   SIGN_OUT_REFUSED,
   type AppCore,
   type BacklogEntry,
@@ -18,8 +20,11 @@ import {
   type LiveGame,
   type DeletionSummary,
   type Member,
+  type PickedSeason,
   type Scores,
   type Season,
+  type SeasonEntry,
+  type SeasonSetup,
   type TileEventType,
 } from './core/appCore';
 import { HALF_COURT, THREE_POINT_LINE } from './core/court';
@@ -544,6 +549,8 @@ function AthleteForm({ athlete, onDone }: { athlete?: AthleteFields; onDone?: ()
   const [name, setName] = useState(athlete?.name ?? '');
   const [number, setNumber] = useState(athlete?.jerseyNumber ?? '');
   const [photo, setPhoto] = useState<File>();
+  // the Season form open over this one: 'new' for a new Season, or the started Season being edited
+  const [seasonForm, setSeasonForm] = useState<'new' | SeasonEntry>();
   const { run, alert } = useCommand();
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -558,6 +565,19 @@ function AthleteForm({ athlete, onDone }: { athlete?: AthleteFields; onDone?: ()
       { block: true, onDone: () => onDone?.() },
     );
   };
+  // ahead of the form: Cancel on the Season form returns here with the typed name and number still in this component's state
+  if (seasonForm && athlete) {
+    const editing = seasonForm === 'new' ? undefined : seasonForm;
+    // a new Season's Save returns to Home; an edit's Save returns here, as Cancel does, so the Seasons list shows the change
+    return (
+      <SeasonForm
+        athleteId={athlete.id}
+        season={editing}
+        onDone={() => (editing ? setSeasonForm(undefined) : onDone?.())}
+        onCancel={() => setSeasonForm(undefined)}
+      />
+    );
+  }
   return (
     <main>
       <h1>{athlete ? 'Edit Athlete' : 'Add Athlete'}</h1>
@@ -570,10 +590,33 @@ function AthleteForm({ athlete, onDone }: { athlete?: AthleteFields; onDone?: ()
           Number
           <input value={number} onChange={(e) => setNumber(e.target.value)} inputMode="numeric" autoComplete="off" />
         </label>
+        {/* the saved number, not the one typed: a new number takes effect with a new Season */}
+        {athlete?.jerseyNumber && <p className="quiet">{`New number this season? Start a new Season below and old Games keep #${athlete.jerseyNumber}`}</p>}
         <label>
           Photo (optional)
           <input type="file" accept="image/*" onChange={(e) => setPhoto(e.target.files?.[0])} />
         </label>
+        {athlete && (
+          <>
+            {/* the Photo field unmounts with this form, so a photo still in state would save without showing: opening a Season form clears it */}
+            <SeasonsList
+              athleteId={athlete.id}
+              onEdit={(season) => {
+                setPhoto(undefined);
+                setSeasonForm(season);
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                setPhoto(undefined);
+                setSeasonForm('new');
+              }}
+            >
+              Start a new Season
+            </button>
+          </>
+        )}
         {/* above the buttons: a tap on the button scrolls it into view, and an alert below it can land off the bottom edge */}
         {alert && <p role="alert">{alert}</p>}
         <button className="primary">{athlete ? 'Save' : 'Add Athlete'}</button>
@@ -584,6 +627,146 @@ function AthleteForm({ athlete, onDone }: { athlete?: AthleteFields; onDone?: ()
         )}
       </form>
     </main>
+  );
+}
+
+/** Start a new Season (ADR 0011), or edit a started one when given: the Season form, reached from Edit Athlete. */
+function SeasonForm({ athleteId, season, onDone, onCancel }: { athleteId: string; season?: SeasonEntry; onDone: () => void; onCancel: () => void }) {
+  const setup = useLive((live) => live.seasonSetup(athleteId), [athleteId]);
+  if (!setup) return null;
+  return <SeasonFields athleteId={athleteId} season={season} setup={setup} onDone={onDone} onCancel={onCancel} />;
+}
+
+/** The fields hold what the user types from the first render on. Changing the Sport refills the number with that sport's last one. An edit shows the Season's own sport, date and number, and its Sport stays. */
+function SeasonFields({ athleteId, season, setup, onDone, onCancel }: { athleteId: string; season?: SeasonEntry; setup: SeasonSetup; onDone: () => void; onCancel: () => void }) {
+  const [sport, setSport] = useState<GameFormat['sport']>(season?.sport ?? 'basketball');
+  const [startDate, setStartDate] = useState(season?.startDate ?? setup.startDate);
+  const [number, setNumber] = useState(season ? (season.number ?? '') : setup.numbers.basketball);
+  const { run, alert } = useCommand();
+  const [refusal, setRefusal] = useState<string>();
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (startDate === '') return;
+    // a started Season always has an id; the first Season has no form to edit it in
+    if (season?.id) {
+      const id = season.id;
+      run((core) => core.editSeason({ id, startDate, jerseyNumber: number }), {
+        block: true,
+        // the same rule as the start path: App Core's sentence when it names the refusal, else the seam's default
+        onRefused: (error) => setRefusal(error instanceof Error && SEASON_EDIT_REFUSALS.includes(error.message) ? error.message : undefined),
+        onDone: () => onDone(),
+      });
+      return;
+    }
+    // a second tap before the Season is saved would start a second one: run's block refuses it
+    run((core) => core.startSeason({ athleteId, sport, startDate, jerseyNumber: number }), {
+      block: true,
+      // App Core's own sentence when it names the refusal; any other failure keeps the seam's default
+      onRefused: (error) => setRefusal(error instanceof Error && SEASON_REFUSALS.includes(error.message) ? error.message : undefined),
+      onDone: () => onDone(),
+    });
+  };
+  return (
+    <main>
+      <h1>{season ? 'Edit Season' : 'Start a new Season'}</h1>
+      <form onSubmit={submit}>
+        <label>
+          Sport
+          <select
+            value={sport}
+            disabled={season !== undefined}
+            onChange={(e) => {
+              const next = e.target.value as GameFormat['sport'];
+              setSport(next);
+              setNumber(setup.numbers[next]);
+            }}
+          >
+            <option value="basketball">Basketball</option>
+            <option value="softball">Softball</option>
+            <option value="baseball">Baseball</option>
+          </select>
+        </label>
+        <label>
+          Start date
+          <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} required />
+        </label>
+        <label>
+          Number
+          <input value={number} onChange={(e) => setNumber(e.target.value)} inputMode="numeric" autoComplete="off" />
+        </label>
+        {/* above the buttons, as AthleteForm places it: the alert sits directly above Save, where a Recorder reaching Save reads it */}
+        {/* refused for a reason App Core names, its sentence; otherwise the seam's default */}
+        {alert && <p role="alert">{refusal ?? alert}</p>}
+        <button className="primary">Save</button>
+        <button type="button" onClick={onCancel}>
+          Cancel
+        </button>
+      </form>
+    </main>
+  );
+}
+
+/** Edit Athlete's Seasons: each sport's started Seasons newest first, then its first Season. A started one is edited (through onEdit) or removed after its confirm card; the first has neither. */
+function SeasonsList({ athleteId, onEdit }: { athleteId: string; onEdit: (season: SeasonEntry) => void }) {
+  // optional: Edit Athlete renders without the list, so a refused read leaves the form up
+  const seasons = useLive((live) => live.seasons(athleteId), [athleteId], { optional: true });
+  // nothing is removed until the confirm card's button is tapped, as Members' Remove asks first (#205)
+  const [removing, setRemoving] = useState<{ id: string; name: string }>();
+  if (!seasons?.length) return null;
+  // the card shows only while its Season is still listed: another Phone may have removed it, and a card for a gone Season would only refuse
+  const open = removing && seasons.some((season) => season.id === removing.id) ? removing : undefined;
+  return (
+    <section aria-label="Seasons">
+      <h2>Seasons</h2>
+      <ul className="season-list">
+        {seasons.map((season) => {
+          const name = `${SPORT_LABELS[season.sport]} ${season.label}`;
+          const id = season.id;
+          return (
+            <li key={id ?? `first-${season.sport}`} className="season-row">
+              <span>{name}</span>
+              <span>{season.number ? `#${season.number}` : 'No number'}</span>
+              {id && (
+                <>
+                  <button type="button" aria-label={`Edit ${name}`} onClick={() => onEdit(season)}>
+                    Edit
+                  </button>
+                  <button type="button" aria-label={`Remove ${name}`} onClick={() => setRemoving({ id, name })}>
+                    Remove
+                  </button>
+                </>
+              )}
+              {/* the card opens in its own row, so the row whose Remove was tapped is on screen with it */}
+              {open && open.id === id && (
+                <RemoveSeasonCard season={open} onDone={() => setRemoving(undefined)} onCancel={() => setRemoving(undefined)} />
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+/** The confirm card for one Season's Remove, opened in that Season's row as Members' Remove card asks first. Its own blocked command: a second tap before the card closes is refused, not run twice, and nothing carries over to another Season. */
+function RemoveSeasonCard({ season, onDone, onCancel }: { season: { id: string; name: string }; onDone: () => void; onCancel: () => void }) {
+  const { run, alert } = useCommand();
+  const card = useRef<HTMLElement>(null);
+  // once, when the card opens: focus scrolls a row that is partly off screen into view, and lands a keyboard or screen-reader user on the card
+  useEffect(() => {
+    card.current?.focus();
+  }, []);
+  return (
+    <section ref={card} tabIndex={-1} aria-label={`Remove ${season.name}?`} className="card">
+      <p>{`Remove ${season.name}? Its Games go back into the Season before it.`}</p>
+      <button type="button" onClick={() => run((core) => core.removeSeason(season.id), { block: true, onDone })}>
+        Remove Season
+      </button>
+      <button type="button" onClick={onCancel}>
+        Keep Season
+      </button>
+      {alert && <p role="alert">{alert}</p>}
+    </section>
   );
 }
 
@@ -709,6 +892,16 @@ function HomeScreen({ athlete, next }: { athlete: AthleteFields; next: Home['nex
   const [tab, setTab] = useState<Tab>('home');
   // the finished Game whose summary is open, from either tab
   const [summary, setSummary] = useState<string>();
+  // a change of Athlete closes the forms that belong to the Athlete they were opened over; an Edit past Game belongs to its own Game
+  const [shown, setShown] = useState(athlete.id);
+  if (athlete.id !== shown) {
+    setShown(athlete.id);
+    if (form === 'edit' || form === 'setup' || (form === 'backlog' && !summary)) setForm(undefined);
+  }
+  // the number beside the Athlete is the one of the sport the season card reports, or the Athlete's own when no card is on screen; nothing until this Athlete reports
+  const [report, setReport] = useState<{ athleteId: string; sport: Season['sport'] | null }>();
+  const reported = report?.athleteId === athlete.id ? report : undefined;
+  const number = !reported ? null : reported.sport ? athlete.numbers[reported.sport] : athlete.jerseyNumber;
   if (form === 'setup') {
     return <GameSetupForm athleteId={athlete.id} onCancel={() => setForm(undefined)} />;
   }
@@ -768,7 +961,7 @@ function HomeScreen({ athlete, next }: { athlete: AthleteFields; next: Home['nex
         <div className="athlete">
           <SwitchPhoto athlete={athlete} next={next} />
           <h1>{athlete.name}</h1>
-          {athlete.jerseyNumber && <p className="number">#{athlete.jerseyNumber}</p>}
+          {number && <p className="number">#{number}</p>}
           <div className="athlete-actions">
             <button className="icon-button" aria-label="Edit" onClick={() => setForm('edit')}>
               <Icon name="edit" />
@@ -782,7 +975,18 @@ function HomeScreen({ athlete, next }: { athlete: AthleteFields; next: Home['nex
           Start Game
         </button>
         <button onClick={() => setForm('backlog')}>Add past Game</button>
-        <SeasonAndRecent athleteId={athlete.id} onOpen={setSummary} />
+        {/* keyed by Athlete: a switch starts its feed empty, so the number waits for this Athlete's report and not the last one's */}
+        <SeasonAndRecent
+          // its own key: the Sharing section below is keyed by the Athlete too, and two siblings with one key leave the last Athlete's card on screen
+          key={`feed:${athlete.id}`}
+          athleteId={athlete.id}
+          onOpen={setSummary}
+          onShow={(shownSport) =>
+            shownSport === undefined
+              ? setReport(undefined)
+              : setReport((was) => (was?.athleteId === athlete.id && was.sport === shownSport ? was : { athleteId: athlete.id, sport: shownSport }))
+          }
+        />
         {/* keyed by Athlete: a switch remounts the link and the Members, so neither keeps the last Athlete's */}
         <section key={athlete.id} className="card sharing" aria-label="Sharing">
           <InviteCoParent athleteId={athlete.id} name={athlete.name} />
@@ -894,13 +1098,20 @@ function FeedRows({ games, onOpen }: { games: FeedGame[]; onOpen: (gameId: strin
 
 const SPORT_LABELS: Record<Season['sport'], string> = { basketball: 'Basketball', softball: 'Softball', baseball: 'Baseball' };
 
-/** Home's season card: a chip for each sport with finished Games, its headline numbers and its Games count. The chip choice is screen state. */
-function SeasonCard({ feed }: { feed: GameFeed }) {
+/** A Season's key in the Games tab's picker: its id, or 'first' for the first Season, which has no row (ADR 0011). */
+const keyOf = (s: PickedSeason) => s.id ?? 'first';
+
+/** Home's season card: a chip for each sport with a finished Game or a started Season, its headline numbers and its current Season's Games count. The chip choice is screen state, and onShow reports the sport shown. */
+function SeasonCard({ feed, onShow }: { feed: GameFeed; onShow: (sport: Season['sport']) => void }) {
   const [chosen, setChosen] = useState<Season['sport']>();
   const seasons = feed.seasons;
   const season = seasons.find((s) => s.sport === chosen) ?? seasons[0];
+  const showing = season?.sport;
+  useEffect(() => {
+    if (showing) onShow(showing);
+  }, [showing]);
   if (!season) return null;
-  const games = feed.games.filter((game) => game.sport === season.sport).length;
+  const games = feed.games.filter((game) => game.sport === season.sport && game.season === season.id).length;
   const stats: [string, string][] =
     season.sport === 'basketball'
       ? [
@@ -960,14 +1171,21 @@ function ResultRow({ game, onOpen }: { game: FeedGame; onOpen: (gameId: string) 
   );
 }
 
-/** Home's season card, then the Athlete's three most recent finished Games as result rows. */
-function SeasonAndRecent({ athleteId, onOpen }: { athleteId: string; onOpen: (gameId: string) => void }) {
+/** Home's season card, shown once the Athlete has a finished Game or a started Season, then its three most recent finished Games as result rows. */
+function SeasonAndRecent({ athleteId, onOpen, onShow }: { athleteId: string; onOpen: (gameId: string) => void; onShow: (sport: Season['sport'] | null | undefined) => void }) {
   const feed = useLive((live) => live.gameFeed(athleteId), [athleteId]);
+  const card = feed !== undefined && feed !== null && (feed.games.length > 0 || feed.seasons.some((s) => s.id));
+  // the card reports its own sport; once the feed has loaded with no card, null tells Home the Athlete's own number is the one beside it
+  useEffect(() => {
+    if (feed && !card) onShow(null);
+  }, [feed === undefined || feed === null, card]);
+  // leaving Home withdraws the report, so the number waits for the next one
+  useEffect(() => () => onShow(undefined), []);
   if (!feed) return null;
   return (
     <>
       {/* keyed by Athlete: a switch opens its own season on its first sport, not the one chosen for the last */}
-      {feed.games.length > 0 && <SeasonCard key={athleteId} feed={feed} />}
+      {card && <SeasonCard key={athleteId} feed={feed} onShow={onShow} />}
       <section className="card" aria-label="Recent Games">
         <h2>Recent Games</h2>
         {feed.games.length === 0 && <p>No finished Games yet.</p>}
@@ -1015,28 +1233,47 @@ function SeasonTiles({ season, games }: { season: Season; games: number }) {
   );
 }
 
-/** The Games tab: All, then a chip for each sport with finished Games. A sport's chip shows its season tiles above its Games and filters the feed to it. */
+/** The Games tab: All, then a chip for each sport with finished Games. A sport with more than one Season shows a Season picker under the chips, the current Season chosen on arrival (ADR 0011); the chosen Season's season tiles sit above its Games, which the feed filters to it. */
 function GamesTab({ athleteId, onOpen }: { athleteId: string; onOpen: (gameId: string) => void }) {
   const feed = useLive((live) => live.gameFeed(athleteId), [athleteId]);
   const [chosen, setChosen] = useState<Season['sport']>();
+  const [chosenKey, setChosenKey] = useState<string>();
   if (!feed) return null;
   const seasons = feed.seasons;
   const season = seasons.find((s) => s.sport === chosen);
-  const games = season ? feed.games.filter((game) => game.sport === season.sport) : feed.games;
+  // the sport's Seasons the picker shows; the one chosen is the current Season, which comes first, unless another was picked
+  const picks = chosen ? feed.picker.filter((s) => s.sport === chosen) : [];
+  const picked: PickedSeason | undefined = picks.find((s) => keyOf(s) === chosenKey) ?? picks[0];
+  // the picker is empty only with no Game and no Season, when seasons is the fallback zero basketball entry: that sport then shows its whole season, which is no Game
+  const games = season ? feed.games.filter((game) => game.sport === season.sport && (!picked || game.season === picked.id)) : feed.games;
+  // a sport or All starts over on that sport's current Season
+  const choose = (sport?: Season['sport']) => {
+    setChosen(sport);
+    setChosenKey(undefined);
+  };
   return (
     <main>
       <h1>Games</h1>
       <div className="chips">
-        <button className="chip" aria-pressed={!season} onClick={() => setChosen(undefined)}>
+        <button className="chip" aria-pressed={!season} onClick={() => choose()}>
           All
         </button>
         {seasons.map((s) => (
-          <button key={s.sport} className="chip" aria-pressed={s.sport === season?.sport} onClick={() => setChosen(s.sport)}>
+          <button key={s.sport} className="chip" aria-pressed={s.sport === season?.sport} onClick={() => choose(s.sport)}>
             {SPORT_LABELS[s.sport]}
           </button>
         ))}
       </div>
-      {season && <SeasonTiles season={season} games={games.length} />}
+      {picked && picks.length > 1 && (
+        <div className="chips" role="group" aria-label="Seasons">
+          {picks.map((s) => (
+            <button key={keyOf(s)} className="chip" aria-pressed={keyOf(s) === keyOf(picked)} onClick={() => setChosenKey(keyOf(s))}>
+              {s.label}
+            </button>
+          ))}
+        </div>
+      )}
+      {season && <SeasonTiles season={picked ?? season} games={games.length} />}
       <FeedRows games={games} onOpen={onOpen} />
     </main>
   );

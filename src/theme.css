@@ -930,6 +930,28 @@ form h2 {
   color: var(--accent-text);
 }
 
+/* Edit Athlete's Seasons list: no bullets or indent, and the rows apart. */
+.season-list {
+  display: grid;
+  gap: 12px;
+  padding: 0;
+  list-style: none;
+}
+
+/* An Athlete's Season row on Edit Athlete: its label and number, then Edit and Remove, wrapping at a phone's width. */
+.season-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* A Season's confirm card opens in its row: the full width, so it wraps onto its own line under the buttons. border-box keeps its padding and border inside that width. */
+.season-row > .card {
+  flex: 0 0 100%;
+  box-sizing: border-box;
+}
+
 .games {
   color: var(--muted);
 }

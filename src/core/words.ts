@@ -129,6 +129,22 @@ export const gameDateText = (stored: string, today: Date) => {
   }).format(Date.UTC(year, month - 1, day));
 };
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const monthOf = (date: string) => MONTHS[Number(date.slice(5, 7)) - 1];
+const monthYearOf = (date: string) => `${monthOf(date)} ${date.slice(0, 4)}`;
+
+/**
+ * A Season's label from its dates (ADR 0011): "Nov 2026 to now" for the current one, "Mar to Nov 2026" for a past one within a single calendar year, "Nov 2025 to Mar 2026" across calendar years, "Before Mar 2026" for the first Season, "From Jan 2027" for one that starts after today, and "Up to now" for the first Season of a sport with no started Season. Dates are YYYY-MM-DD, and today is the phone's local date.
+ */
+export const seasonLabel = (season: { startDate?: string; endDate?: string }, today: string): string => {
+  const { startDate, endDate } = season;
+  if (!startDate) return endDate ? `Before ${monthYearOf(endDate)}` : 'Up to now';
+  if (startDate > today) return `From ${monthYearOf(startDate)}`;
+  if (!endDate || endDate > today) return `${monthYearOf(startDate)} to now`;
+  if (startDate.slice(0, 4) === endDate.slice(0, 4)) return `${monthOf(startDate)} to ${monthYearOf(endDate)}`;
+  return `${monthYearOf(startDate)} to ${monthYearOf(endDate)}`;
+};
+
 /** A count with its sign, as Plus/Minus reads: +3, 0, -2. */
 export const signed = (n: number) => (n > 0 ? `+${n}` : String(n));
 
