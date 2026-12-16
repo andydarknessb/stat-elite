@@ -33,6 +33,8 @@ const ATHLETE = '10000000-0000-0000-0000-00000000000a';
 const GAME = '20000000-0000-0000-0000-00000000000a';
 const EVENT = '30000000-0000-0000-0000-00000000000a';
 const OTHER_EVENT = '30000000-0000-0000-0000-00000000000b';
+const SEASON = '50000000-0000-0000-0000-00000000000a';
+const OTHER_SEASON = '50000000-0000-0000-0000-00000000000b';
 const NEW_ATHLETE = '10000000-0000-0000-0000-00000000000b';
 const NO_SUCH_INVITE = '00000000-0000-0000-0000-00000000dead';
 const NO_ACCOUNT = '00000000-0000-0000-0000-0000000000cc';
@@ -73,6 +75,17 @@ const event = (owner: string, patch: Record<string, unknown> = {}) => ({
   client_ts: '2026-10-30T18:01:00.000Z',
   period: 1,
   type: 'steal',
+  ...patch,
+});
+const season = (owner: string, patch: Record<string, unknown> = {}) => ({
+  id: SEASON,
+  owner_id: owner,
+  athlete_id: ATHLETE,
+  sport: 'basketball',
+  start_date: '2026-10-30',
+  jersey_number: '7',
+  created_at: '2026-10-30T18:00:00.000Z',
+  updated_at: '2026-10-30T18:00:00.000Z',
   ...patch,
 });
 
@@ -283,6 +296,51 @@ for (const [adapter, makeBackend] of contract) {
       expect(await first.download('events')).toMatchObject([{ id: EVENT, owner_id: firstId }]);
       expect((await first.members(ATHLETE)).map(({ member_id }) => member_id)).toEqual([secondId]);
     });
+
+    test('an Owner uploads a Season and downloads it back; a Member sees it and starts one of its own; a stranger sees none', async () => {
+      const owner = await signedIn(backend, 'casey@example.com');
+      const me = (await owner.session())!;
+      await owner.upload('athletes', athlete(me));
+      await owner.upload('seasons', season(me));
+      const member = await signedIn(backend, 'sam@example.com');
+      await member.acceptInvite(await owner.createInvite(ATHLETE));
+      const stranger = await signedIn(backend, 'rob@example.com');
+
+      expect(await member.download('seasons')).toMatchObject([{ id: SEASON, start_date: '2026-10-30', jersey_number: '7' }]);
+      await member.upload('seasons', season(me, { id: OTHER_SEASON, sport: 'softball' }));
+      expect(await owner.download('seasons')).toMatchObject([
+        { id: SEASON, owner_id: me },
+        { id: OTHER_SEASON, sport: 'softball', owner_id: me },
+      ]);
+      expect(await stranger.download('seasons')).toEqual([]);
+    });
+
+    test('the latest edit of a Season wins, whichever arrives first', async () => {
+      const owner = await signedIn(backend, 'casey@example.com');
+      const me = (await owner.session())!;
+      await owner.upload('athletes', athlete(me));
+      await owner.upload('seasons', season(me, { jersey_number: '7', updated_at: '2026-10-30T18:00:00.000Z' }));
+      await owner.upload('seasons', season(me, { jersey_number: '5', updated_at: '2026-10-29T18:00:00.000Z' }));
+      expect(await owner.download('seasons')).toMatchObject([{ jersey_number: '7' }]);
+
+      await owner.upload('seasons', season(me, { jersey_number: '9', updated_at: '2026-10-31T18:00:00.000Z' }));
+      expect(await owner.download('seasons')).toMatchObject([{ jersey_number: '9' }]);
+    });
+
+    test("deleting an Owner's account passes a shared Athlete's Seasons to the Member who joined first", async () => {
+      const owner = await signedIn(backend, 'casey@example.com');
+      const me = (await owner.session())!;
+      await owner.upload('athletes', athlete(me));
+      await owner.upload('seasons', season(me));
+      const first = await signedIn(backend, 'sam@example.com');
+      await first.acceptInvite(await owner.createInvite(ATHLETE));
+      const firstId = (await first.session())!;
+
+      await owner.deleteAccount();
+
+      expect(await first.download('athletes')).toMatchObject([{ id: ATHLETE, owner_id: firstId }]);
+      expect(await first.download('seasons')).toMatchObject([{ id: SEASON, owner_id: firstId }]);
+    });
   });
 }
 
@@ -347,6 +405,19 @@ describe('the Supabase adapter over the double refuses the rows the real schema 
     await sam.upload('games', game(me, samId, 'Rams', '2026-10-30T19:00:00.000Z')).catch(() => undefined);
 
     expect(await owner.download('games')).toMatchObject([{ opponent_name: 'Hawks' }]);
+  });
+
+  test("a stranger's upload of a Season to an Athlete it has no part in is refused", async () => {
+    const owner = await signedIn(backend, 'casey@example.com');
+    const me = (await owner.session())!;
+    await owner.upload('athletes', athlete(me));
+    const stranger = await signedIn(backend, 'rob@example.com');
+    const strangerId = (await stranger.session())!;
+
+    await expect(stranger.upload('seasons', season(me, { id: OTHER_SEASON }))).rejects.toThrow('row-level security');
+    // the row names the stranger as Owner, which row-level security admits; the same-Owner key refuses it, as the Athlete is not the stranger's
+    await expect(stranger.upload('seasons', season(strangerId, { id: OTHER_SEASON }))).rejects.toThrow('foreign key');
+    expect(await owner.download('seasons')).toEqual([]);
   });
 });
 

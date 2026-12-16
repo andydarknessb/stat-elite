@@ -54,6 +54,17 @@ export interface GameRow {
   three_pointers?: boolean;
 }
 
+/** A started Season (ADR 0011). `start_date` is `YYYY-MM-DD`; the first Season has no row. */
+export interface SeasonRow {
+  id: string;
+  athlete_id: string;
+  sport: GameRow['sport'];
+  start_date: string;
+  jersey_number: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export const TILE_EVENT_TYPES = ['reb_off', 'reb_def', 'assist', 'steal', 'block', 'turnover', 'foul'] as const;
 export type TileEventType = (typeof TILE_EVENT_TYPES)[number];
 
@@ -127,6 +138,7 @@ export type Store = Dexie & {
   athletePhotos: EntityTable<AthletePhotoRow, 'athlete_id'>;
   games: EntityTable<GameRow, 'id'>;
   events: EntityTable<EventRow, 'id'>;
+  seasons: EntityTable<SeasonRow, 'id'>;
   /** Phone-only settings, never uploaded: the Athlete Home shows. */
   settings: EntityTable<{ key: string; value: string }, 'key'>;
   /** Rows not yet uploaded, in the order they were written (ADR 0001). */
@@ -157,5 +169,6 @@ export function openStore(name = 'stat-elite'): Store {
         ...events.map(({ id }) => ({ table: 'events', id })),
       ]);
     });
+  db.version(4).stores({ seasons: 'id, athlete_id' });
   return db;
 }
