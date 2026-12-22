@@ -11,7 +11,7 @@ Past Done, a recorded Game's only fix used to be Remove, then re-entering it as 
 
 ## Consequences
 
-- A Game is ended while it has a live End Game Event, not only while End Game is its last Event. Its Final Score is the latest live End Game's, and its elapsed time still ends at the first, so a Correction made days later doesn't stretch Playing Share or the last Shift. A Correction that keeps the Final Score adds no End Game.
+- A Game is ended while it has a live End Game Event, not only while End Game is its last Event. Its Final Score is the latest live End Game's, and its elapsed time still ends at the first, so a Correction made days later doesn't stretch Playing Share or the last Shift. A Correction that writes any Event ends with a new End Game, even when the Final Score is unchanged, so a Phone on an older build, which reads only the last Event, still sees the Game finished.
 - The server already takes Events and Retractions after End Game, so this needs no migration.
 - Sub In, Sub Out, mid-Game Score Snapshots, Periods and Pitches can't be corrected: Shifts, Plus/Minus, the Count and strikeouts looking or swinging hang on when they happened, which nobody can rebuild afterwards.
 - Removing an Event leaves the Events after it alone. A softball single removed in a Correction leaves its Baserunning, and its run, until the Recorder removes that too.
