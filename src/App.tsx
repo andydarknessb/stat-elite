@@ -1564,8 +1564,9 @@ type CorrectionEntry = DistributeOmit<CorrectionEvent, 'period'>;
 /** A counted Event's row on the Edit screen, in the words the live screen's Undo uses (words.ts). */
 function correctionLabel(event: CorrectionEvent): string {
   switch (event.type) {
+    // a Shot names its Zone too, so two Shots of one result read apart (GLOSSARY: Zone)
     case 'shot':
-      return shotLabel(event.value, event.made);
+      return `${shotLabel(event.value, event.made)} · ${zoneLabel(zoneOf(event.x, event.y, event.value))}`;
     case 'free_throw':
       return freeThrowLabel(event.made);
     case 'plate_appearance':
@@ -1592,17 +1593,14 @@ function CorrectionFields({ gameId, athleteName, correction, onDone }: { gameId:
   const [stealing, setStealing] = useState(false);
   // a second tap before the save lands would write a second Correction: run's block refuses it
   const { run, alert, busy } = useCommand();
-  // the phone's local date as YYYY-MM-DD: a Game can't be dated after it, and the core refuses one that is
-  const today = new Date().toLocaleDateString('en-CA');
+  // a removed id that another phone's Correction retracted is no longer live, and the core refuses a Correction that names it
+  const hidden = removed.filter((id) => correction.events.some((event) => event.id === id));
+  const today = correction.today;
   const whole = (text: string) => /^\d+$/.test(text) && Number(text) <= SCORE_MAX;
   const scoresWhole = whole(teamScore) && whole(opponentScore);
   const ready = opponent.trim() !== '' && gameDate !== '' && gameDate <= today && scoresWhole;
-  // the Events the Game counts as it is edited, which the entry controls' counts read
-  const counted = [...correction.events.filter((event) => !removed.includes(event.id)), ...added];
-  const freeThrows = counted.flatMap((event) => (event.type === 'free_throw' ? [event.made] : []));
-  const tiles = Object.fromEntries(
-    (Object.keys(TILE_LABELS) as TileEventType[]).map((type) => [type, counted.filter((event) => event.type === type).length]),
-  ) as Record<TileEventType, number>;
+  // the Events the Game counts as it is edited: the counted ones not hidden, then the added ones
+  const counted = [...correction.events.filter((event) => !hidden.includes(event.id)), ...added];
   const toggle = (period: number) => {
     setAdding(adding === period ? undefined : period);
     setArmed(undefined);
@@ -1611,7 +1609,7 @@ function CorrectionFields({ gameId, athleteName, correction, onDone }: { gameId:
   const addEvent = (period: number, entry: CorrectionEntry) => setAdded((list) => [...list, { ...entry, period }]);
   const submit = () => {
     if (!ready) return;
-    run((core) => core.correctGame(gameId, { opponentName: opponent.trim(), gameDate, final: { team: Number(teamScore), opponent: Number(opponentScore) }, removed, added }), {
+    run((core) => core.correctGame(gameId, { opponentName: opponent.trim(), gameDate, final: { team: Number(teamScore), opponent: Number(opponentScore) }, removed: hidden, added }), {
       block: true,
       onDone,
     });
@@ -1642,8 +1640,15 @@ function CorrectionFields({ gameId, athleteName, correction, onDone }: { gameId:
       </section>
       {Array.from({ length: correction.lastPeriod }, (_, i) => i + 1).map((period) => {
         const name = periodLabel(correction.periodFormat, period);
-        const existing = correction.events.filter((event) => event.period === period && !removed.includes(event.id));
+        const existing = correction.events.filter((event) => event.period === period && !hidden.includes(event.id));
         const pending = added.flatMap((event, index) => (event.period === period ? [{ event, index }] : []));
+        // this Period's counts, as its entry controls show them: its counted Events as edited
+        const inPeriod = counted.filter((event) => event.period === period);
+        const freeThrows = inPeriod.flatMap((event) => (event.type === 'free_throw' ? [event.made] : []));
+        const tiles = Object.fromEntries(
+          (Object.keys(TILE_LABELS) as TileEventType[]).map((type) => [type, inPeriod.filter((event) => event.type === type).length]),
+        ) as Record<TileEventType, number>;
+        const open = adding === period;
         return (
           <section key={period} className="card" aria-label={name}>
             <h2>{name}</h2>
@@ -1665,10 +1670,10 @@ function CorrectionFields({ gameId, athleteName, correction, onDone }: { gameId:
                 </li>
               ))}
             </ul>
-            <button aria-label={`Add to ${name}`} aria-expanded={adding === period} onClick={() => toggle(period)}>
-              Add
+            <button aria-label={open ? `Close ${name}` : `Add to ${name}`} aria-expanded={open} onClick={() => toggle(period)}>
+              {open ? 'Close' : 'Add'}
             </button>
-            {adding === period &&
+            {open &&
               (correction.sport === 'basketball' ? (
                 <>
                   <ShotEntry threePointers={correction.threePointers} tally="" onShot={(shot) => addEvent(period, { type: 'shot', ...shot })} />
@@ -1715,6 +1720,7 @@ function CorrectionFields({ gameId, athleteName, correction, onDone }: { gameId:
       {gameDate > today && <p role="alert">A Game can't be dated after today.</p>}
       {!scoresWhole && <p role="alert">Scores are whole numbers from 0 to {SCORE_MAX}.</p>}
       {alert && <p role="alert">{alert}</p>}
+      {(opponent.trim() === '' || gameDate === '') && <p className="quiet">Opponent, Date and Final Score are needed to save.</p>}
       <button className="primary" disabled={!ready || busy} onClick={submit}>
         Save
       </button>
