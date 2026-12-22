@@ -105,7 +105,7 @@ test('a 2PT made above 2PT attempted disables Save with an alert, and the date i
   await expect(page.getByRole('alert')).toBeVisible();
 });
 
-test('a live Game has no Remove button, and a finished Game recorded here has Remove and no Edit', async ({ page }) => {
+test('a live Game has no Remove button, and a finished Game recorded here has Remove and Edit (ADR 0012)', async ({ page }) => {
   await addFirstAthlete(page);
   await startGame(page);
   await expect(page.getByRole('button', { name: 'Remove', exact: true })).toHaveCount(0);
@@ -116,7 +116,7 @@ test('a live Game has no Remove button, and a finished Game recorded here has Re
   await page.getByRole('button', { name: 'Games', exact: true }).click();
   await page.getByRole('button', { name: /Opponent/ }).click();
   await expect(page.getByRole('heading', { name: 'Opponent' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Remove', exact: true })).toBeVisible();
 });
 

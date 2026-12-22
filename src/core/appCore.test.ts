@@ -4197,6 +4197,8 @@ test('correction lists only the counted Events of a finished recorded Game, with
     gameDate: '2026-10-30',
     final: { team: 10, opponent: 8 },
     threePointers: true,
+    periodFormat: 'quarters',
+    today: '2026-10-30',
     lastPeriod: 2,
     events: [
       { id: t.made.id, period: 1, type: 'shot', x: 50, y: 20, value: 2, made: true },
@@ -4209,6 +4211,8 @@ test('correction lists only the counted Events of a finished recorded Game, with
     gameDate: '2026-10-30',
     final: { team: 1, opponent: 0 },
     threePointers: true,
+    periodFormat: 'innings',
+    today: '2026-10-30',
     lastPeriod: 1,
     events: [{ id: strikeout.id, period: 1, type: 'plate_appearance', outcome: 'strikeout', rbi: 0 }],
   });
