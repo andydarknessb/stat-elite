@@ -117,6 +117,8 @@ export const SEASON_EDIT_REFUSED = 'Could not save the Season. This sport alread
 export const SEASON_NEEDS_DATE = 'A Season needs a start date';
 /** What starting a Season says when the Athlete is not on this Phone. */
 export const ATHLETE_NOT_HELD = 'This Athlete is not on this Phone';
+// an Athlete's name or number, or a Season's number, holding U+0000: refused before the write, never stripped (Postgres refuses it)
+const NUL_REFUSED = "That name or number holds a character that can't be saved";
 /** The reasons starting a Season is refused, each a sentence the form shows as it is. */
 export const SEASON_REFUSALS: readonly string[] = [SEASON_REFUSED, SEASON_NEEDS_DATE, ATHLETE_NOT_HELD];
 /** What editing a Season says when it is the first Season, or was removed. */
@@ -623,6 +625,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
 
   return {
     async addAthlete({ name, jerseyNumber, photo }: { name: string; jerseyNumber?: string; photo?: Blob }): Promise<string> {
+      if (hasNul(name) || hasNul(jerseyNumber ?? '')) throw new Error(NUL_REFUSED);
       const id = crypto.randomUUID();
       const ts = now();
       // read before the transaction: a non-Dexie await inside its scope ends it early
@@ -637,6 +640,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
     },
 
     async editAthlete({ id, name, jerseyNumber, photo }: { id: string; name: string; jerseyNumber: string; photo?: Blob }): Promise<void> {
+      if (hasNul(name) || hasNul(jerseyNumber)) throw new Error(NUL_REFUSED);
       // read before the transaction, as in addAthlete
       const row = photo && { athlete_id: id, bytes: await photo.arrayBuffer(), type: photo.type };
       await write([store.athletes, store.athletePhotos], async () => {
@@ -690,6 +694,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
     }: { athleteId: string; sport: GameRow['sport']; startDate: string; jerseyNumber: string }): Promise<string> {
       // the pattern alone lets 2026-02-31 through, which Postgres refuses for ever, so the day must be a real one too
       if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !isRealDay(startDate)) throw new Error(SEASON_NEEDS_DATE);
+      if (hasNul(jerseyNumber)) throw new Error(NUL_REFUSED);
       const id = crypto.randomUUID();
       const ts = now();
       // the check and the add share one transaction, so two quick taps cannot both pass the check
@@ -709,6 +714,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
     async editSeason({ id, startDate, jerseyNumber }: { id: string; startDate: string; jerseyNumber: string }): Promise<void> {
       // the pattern alone lets 2026-02-31 through, so the day must be a real one too
       if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !isRealDay(startDate)) throw new Error(SEASON_NEEDS_DATE);
+      if (hasNul(jerseyNumber)) throw new Error(NUL_REFUSED);
       // the check and the update share one transaction, as startSeason's do
       await write([store.seasons], async () => {
         const season = await store.seasons.get(id);
