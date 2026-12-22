@@ -4342,6 +4342,8 @@ test('correctGame refuses each change it should, and writes no Event and no Outb
   await refused(t.core, t.inspect, t.gameId, { ...KEPT, final: { team: 2.5, opponent: 8 } }, 'A Final Score is whole numbers from 0 to 999');
   await refused(t.core, t.inspect, t.gameId, { ...KEPT, gameDate: '2026-10-31' }, "A Game can't be dated after today.");
   await refused(t.core, t.inspect, t.gameId, { ...KEPT, opponentName: '  ' }, 'A Game needs an Opponent and a date');
+  await refused(t.core, t.inspect, t.gameId, { ...KEPT, gameDate: '2026-02-30' }, 'A Game needs an Opponent and a date');
+  await refused(t.core, t.inspect, t.gameId, { ...KEPT, gameDate: 'not-a-date' }, 'A Game needs an Opponent and a date');
   await refused(t.core, t.inspect, live, KEPT, 'Only a finished recorded Game can be corrected');
   await refused(t.core, t.inspect, backlogged, KEPT, 'Only a finished recorded Game can be corrected');
   await refused(member.core, member.inspect, t.gameId, KEPT, 'Only the Recorder can correct this Game');
@@ -4369,6 +4371,60 @@ test('home keeps a Game closed while a Retraction is its last Event, since a liv
   await t.inspect.events.add({ ...NO_FIELDS, id: 'late-retraction', game_id: t.gameId, seq: 99, client_ts: LATER.toISOString(), period: 2, type: 'retraction', retracts_id: t.miss.id });
 
   expect((await t.core.home()).liveGameId).toBeUndefined();
+});
+
+test("Undo cannot reopen a corrected Game: with a Correction's End Game beside the original, Undo is refused and writes nothing", async () => {
+  const t = await correctableGame();
+  await coreAt(t, LATER.toISOString()).correctGame(t.gameId, { ...KEPT, removed: [t.miss.id] });
+  await t.core.flush();
+  t.link.up = false;
+  const events = await t.inspect.events.count();
+  const outbox = await t.inspect.outbox.count();
+
+  await expect(t.core.undo(t.gameId)).rejects.toThrow('This Game has ended');
+  expect(await t.inspect.events.count()).toBe(events);
+  expect(await t.inspect.outbox.count()).toBe(outbox);
+});
+
+test("correctGame refuses an added Event the Game's sport does not count, and writes nothing", async () => {
+  const t = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await t.core.addAthlete({ name: 'Casey' });
+  const softball = await t.core.startGame({ athleteId, ...GAME_SETUP, sport: 'softball', periodFormat: 'innings' });
+  await t.core.endGame(softball, { teamScore: 1, opponentScore: 0 });
+  const basketball = await t.core.startGame({ athleteId, ...GAME_SETUP, sport: 'basketball', periodFormat: 'quarters' });
+  await t.core.endGame(basketball, { teamScore: 1, opponentScore: 0 });
+  await t.core.flush();
+  t.link.up = false;
+  const events = await t.inspect.events.count();
+  const outbox = await t.inspect.outbox.count();
+  const change = (added: CorrectionChange['added']): CorrectionChange => ({ opponentName: 'Hawks', gameDate: '2026-10-30', final: { team: 1, opponent: 0 }, removed: [], added });
+
+  await expect(t.core.correctGame(softball, change([{ period: 1, type: 'shot', x: 50, y: 90, value: 2, made: true }]))).rejects.toThrow('This Event is not one of this sport');
+  await expect(t.core.correctGame(basketball, change([{ period: 1, type: 'plate_appearance', outcome: 'single', rbi: 0 }]))).rejects.toThrow('This Event is not one of this sport');
+  expect(await t.inspect.events.count()).toBe(events);
+  expect(await t.inspect.outbox.count()).toBe(outbox);
+
+  // a softball Game takes a Plate Appearance, which is its own kind of Event
+  await expect(t.core.correctGame(softball, change([{ period: 1, type: 'plate_appearance', outcome: 'single', rbi: 0 }]))).resolves.toBeUndefined();
+});
+
+test("practiceFocus counts a finished basketball Game whose log ends with a Retraction after its End Game, as a Member's Phone holds it mid-download", async () => {
+  const t = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await t.core.addAthlete({ name: 'Casey' });
+  const gameId = await t.core.startGame({ athleteId, ...GAME_SETUP, sport: 'basketball', periodFormat: 'quarters' });
+  await splitAt(t.core, gameId, 3);
+  const steal = await t.core.recordTile(gameId, 'steal');
+  await t.core.endGame(gameId, { teamScore: 0, opponentScore: 0 });
+  await t.core.flush();
+  // a Correction removes the steal and ends the Game again; that End Game is cut off here, leaving the Retraction last
+  t.link.up = false;
+  await t.core.correctGame(gameId, { opponentName: 'Hawks', gameDate: '2026-10-30', final: { team: 0, opponent: 0 }, removed: [steal.id], added: [] });
+  const closing = (await t.inspect.events.where('game_id').equals(gameId).sortBy('seq')).at(-1)!;
+  expect(closing.type).toBe('game_end');
+  await t.inspect.events.delete(closing.id);
+  expect((await t.inspect.events.where('game_id').equals(gameId).sortBy('seq')).at(-1)).toMatchObject({ type: 'retraction', retracts_id: steal.id });
+
+  expect((await t.core.practiceFocus(athleteId)).map((card) => card.title)).toEqual(['Free Throws when tired']);
 });
 
 test("deletionSummary's games count leaves out a removed Game", async () => {

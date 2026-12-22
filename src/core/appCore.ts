@@ -431,7 +431,13 @@ const correctionEventsOf = (live: EventRow[]): (CorrectionEvent & { id: string }
   });
 
 // the fields an added Event takes, set as the command that records it sets them; anything a command would refuse is refused here too (ADR 0012)
-const correctedFields = (event: CorrectionEvent, threePointers: boolean): Fields => {
+const correctedFields = (event: CorrectionEvent, sport: GameRow['sport'], threePointers: boolean): Fields => {
+  if (!(event.type === 'shot' || event.type === 'free_throw' || event.type === 'plate_appearance' || event.type === 'baserunning' || isTile(event.type))) {
+    throw new Error('A Correction can only add a counted Event');
+  }
+  // a basketball Game counts Shots, Free Throws and tiles; softball and baseball count Plate Appearances and baserunning (the screens' split)
+  const ofSport = sport === 'basketball' ? event.type === 'shot' || event.type === 'free_throw' || isTile(event.type) : event.type === 'plate_appearance' || event.type === 'baserunning';
+  if (!ofSport) throw new Error('This Event is not one of this sport');
   switch (event.type) {
     case 'shot':
       if (!isSpot(event.x) || !isSpot(event.y) || (event.value !== 2 && event.value !== 3) || typeof event.made !== 'boolean') {
@@ -451,7 +457,6 @@ const correctedFields = (event: CorrectionEvent, threePointers: boolean): Fields
       if (!BASES.includes(event.base) || typeof event.stolen !== 'boolean') throw new Error('A baserunning move needs a base and whether it was a steal');
       return { type: 'baserunning', base: event.base, stolen: event.stolen };
     default:
-      if (!isTile(event.type)) throw new Error('A Correction can only add a counted Event');
       return { type: event.type };
   }
 };
@@ -472,7 +477,8 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
   // The Event log's one append: the Game's Events are read once, a Backlogged or ended Game is refused before the command's decision
   // (ADR 0005; a Game has ended while a live game_end holds, ADR 0012), a Game another phone records is refused too (ADR 0009), and the Event and its
   // Outbox row are written in one transaction. A decision of none writes nothing. One rw transaction at a time per store, so taps in
-  // quick succession still get distinct seqs. Undo alone may write to an ended Game, and only to retract its game_end (Undo End Game).
+  // quick succession still get distinct seqs. Undo alone may write to an ended Game, and only to retract its one live game_end (Undo End Game):
+  // a Correction's End Game is not undone that way, since the original would still close the Game and bring back its Final Score.
   function append(gameId: string, decide: (log: Fold) => Fields, options?: { undo?: boolean }): Promise<EventRow>;
   function append(gameId: string, decide: (log: Fold) => Fields | undefined, options?: { undo?: boolean }): Promise<EventRow | undefined>;
   function append(gameId: string, decide: (log: Fold) => Fields | undefined, { undo = false } = {}): Promise<EventRow | undefined> {
@@ -481,7 +487,8 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
       await others.refuseIfRecordedElsewhere(gameId);
       const events = await gameEvents(gameId).toArray();
       const log = fold(events, now());
-      if (log.ended && !(undo && log.undoable?.type === 'game_end')) throw new Error('This Game has ended');
+      const onlyEnd = log.live.filter((e) => e.type === 'game_end').length === 1;
+      if (log.ended && !(undo && log.undoable?.type === 'game_end' && onlyEnd)) throw new Error('This Game has ended');
       const fields = decide(log);
       if (!fields) return undefined;
       const event: EventRow = {
@@ -937,7 +944,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
         const threePointers = game.three_pointers !== false;
         const added = change.added.map((event) => {
           if (!Number.isInteger(event.period) || event.period < 1 || event.period > log.period) throw new Error('A Period must be from 1 to the last Period');
-          return { period: event.period, fields: correctedFields(event, threePointers) };
+          return { period: event.period, fields: correctedFields(event, game.sport, threePointers) };
         });
 
         if (opponent !== game.opponent_name || gameDate !== game.game_date) {
@@ -1036,7 +1043,9 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
       for (const game of [...games].reverse()) {
         // a Backlogged Game has no Events, so it is never the one in progress (ADR 0005); a removed Game is never in progress either, since a second phone may hold its row before its Events (ADR 0008)
         if (game.totals || game.removed) continue;
-        // a live game_end closes the Game, whatever the last Event is (ADR 0012)
+        // a game_end as the last Event closes the Game: nothing after it can retract it, so it is live. Any other last Event
+        // needs the fold, since a Retraction after a live game_end (a Correction downloaded mid-way) still leaves the Game closed (ADR 0012)
+        if ((await gameEvents(game.id).last())?.type === 'game_end') continue;
         if (!fold(await gameEvents(game.id).toArray(), now()).ended) unclosed.push(game);
       }
       const session = (await phone.account())?.id;
