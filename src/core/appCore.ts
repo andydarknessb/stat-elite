@@ -67,6 +67,8 @@ export type Correction = {
   gameDate: string;
   final: Scores;
   threePointers: boolean;
+  /** Names the Periods on the Edit screen, as the live screen does (periodLabel). */
+  periodFormat: GameRow['period_format'];
   lastPeriod: number;
   events: (CorrectionEvent & { id: string })[];
 };
@@ -812,6 +814,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
         gameDate: game.game_date,
         final: log.final,
         threePointers: game.three_pointers !== false,
+        periodFormat: game.period_format,
         lastPeriod: log.period,
         events: correctionEventsOf(log.live),
       };
