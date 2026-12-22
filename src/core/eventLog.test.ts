@@ -65,3 +65,42 @@ it('a game_end then its Retraction folds to not ended, with no Final Score and t
   expect(reopened.final).toBeUndefined();
   expect(reopened.score).toEqual({ team: 4, opponent: 2 });
 });
+
+// a Correction (ADR 0012) can remove a counted Event after End Game, so the Game stays ended by a live game_end, not the last Event
+it('a Shot retracted after End Game still leaves the Game ended, on its Final Score and the End Game time', () => {
+  const log = [event(1, { type: 'shot', shot_value: 2, made: true, court_x: 50, court_y: 90 }), event(2, { type: 'game_end', team_score: 10, opponent_score: 8 }), retraction(3, 1)];
+  const folded = fold(log, NOW);
+  expect(folded.ended).toBe(true);
+  expect(folded.final).toEqual({ team: 10, opponent: 8 });
+  expect(folded.endAt).toBe(log[1].client_ts);
+  expect(folded.counts.points).toBe(0);
+});
+
+it('a later game_end takes the Final Score, and the first one still ends the elapsed time', () => {
+  const log = [event(1, { type: 'game_end', team_score: 10, opponent_score: 8 }), shot(2), event(3, { type: 'game_end', team_score: 12, opponent_score: 8 })];
+  const folded = fold(log, NOW);
+  expect(folded.ended).toBe(true);
+  expect(folded.final).toEqual({ team: 12, opponent: 8 });
+  expect(folded.endAt).toBe(log[0].client_ts);
+});
+
+it('a Shift still on court at End Game ends at the first game_end and takes the latest one\'s scores', () => {
+  const log = [subIn(1), event(2, { type: 'game_end', team_score: 10, opponent_score: 8 }), event(3, { type: 'game_end', team_score: 12, opponent_score: 8 })];
+  const folded = fold(log, NOW);
+  expect(folded.shifts).toEqual([{ ms: Date.parse(log[1].client_ts) - Date.parse(log[0].client_ts), plusMinus: 4 }]);
+});
+
+it('retracting the only game_end folds to not ended, with endAt at now', () => {
+  const folded = fold([shot(1), event(2, { type: 'game_end', team_score: 10, opponent_score: 8 }), retraction(3, 2)], NOW);
+  expect(folded.ended).toBe(false);
+  expect(folded.final).toBeUndefined();
+  expect(folded.endAt).toBe(NOW);
+});
+
+// Pitches reset at End Game, so a Strikeout added after it carries no looking or swinging mark (ADR 0012)
+it('a Strikeout after End Game carries no strikeout mark from the Pitches before it', () => {
+  const strikeout = event(3, { type: 'plate_appearance', outcome: 'strikeout', rbi: 0 });
+  const withPitch = [event(1, { type: 'pitch', pitch: 'called_strike' }), strikeout];
+  expect(fold(withPitch, NOW).undoable?.strikeout).toBe('looking');
+  expect(fold([withPitch[0], event(2, { type: 'game_end', team_score: 1, opponent_score: 0 }), strikeout], NOW).undoable?.strikeout).toBeUndefined();
+});

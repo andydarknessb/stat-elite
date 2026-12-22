@@ -18,9 +18,14 @@ export type GoneMember = { athleteId: string; memberId: string; label: string; a
 
 /** What this Phone knows about other Phones, held in its store: the five markers and an Owner's Members bookkeeping (ADR 0004, ADR 0009). */
 export function createOtherPhones(store: Store) {
+  /** Whether another Phone records the Game: this Phone first received it by download (ADR 0009). */
+  async function isRecordedElsewhere(gameId: string): Promise<boolean> {
+    return (await store.settings.get(RECEIVED + gameId)) !== undefined;
+  }
+
   /** Refuses a Game another Phone records (ADR 0009): the one Recording Phone check. */
   async function refuseIfRecordedElsewhere(gameId: string): Promise<void> {
-    if (await store.settings.get(RECEIVED + gameId)) throw new Error('This Game is recorded on another Phone');
+    if (await isRecordedElsewhere(gameId)) throw new Error('This Game is recorded on another Phone');
   }
 
   /** Whether another Phone records each Game, in the order given. It awaits only the store, so a live read keeps observing. */
@@ -102,6 +107,7 @@ export function createOtherPhones(store: Store) {
   }
 
   return {
+    isRecordedElsewhere,
     refuseIfRecordedElsewhere,
     recordedElsewhere,
     markReceived,

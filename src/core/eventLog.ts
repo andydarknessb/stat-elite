@@ -115,9 +115,9 @@ export interface Fold {
   batting: Batting;
   baserunning: Baserunning;
   undoable?: Undoable;
-  /** Whether End Game is the Game's last Event. */
+  /** Whether a live End Game holds: the Game is over (ADR 0012). */
   ended: boolean;
-  /** The Final Score, once End Game is the last Event. */
+  /** The Final Score of the latest live End Game, once the Game has ended. */
   final?: Scores;
 }
 
@@ -151,7 +151,7 @@ const pointsOf = (event: EventRow): number => {
 // the Period a new Event falls in: the newest Period start not retracted, else the first Period (`live` has no retracted Events)
 const currentPeriod = (live: EventRow[]) => live.filter((e) => e.type === 'period_start').at(-1)?.period ?? 1;
 
-const isTile = (type: EventRow['type']): type is TileEventType => (TILE_EVENT_TYPES as readonly string[]).includes(type);
+export const isTile = (type: EventRow['type']): type is TileEventType => (TILE_EVENT_TYPES as readonly string[]).includes(type);
 
 // the stats a list of live Events counts, each Event once
 const countOf = (live: EventRow[]): Counts => {
@@ -263,7 +263,8 @@ const pitchesOf = (live: EventRow[]) => {
   let pitches: Pitch[] = [];
   for (const event of live) {
     if (event.type === 'pitch' && event.pitch) pitches.push(event.pitch);
-    if (event.type === 'period_start') pitches = [];
+    // a Period or End Game starts a new count, so a Strikeout after it borrows no Pitch from before (ADR 0012)
+    if (event.type === 'period_start' || event.type === 'game_end') pitches = [];
     if (event.type === 'plate_appearance') {
       if (event.outcome === 'strikeout') strikeouts.set(event.id, pitchCountOf(pitches).strikeout);
       pitches = [];
@@ -301,9 +302,10 @@ export function fold(events: EventRow[], now: string): Fold {
       onCourtSince = undefined;
     }
   }
-  // a Game has ended while its last Event is a game_end; an Undo End Game retracts it and the Game is open again
-  const last = events.at(-1);
-  const endAt = last?.type === 'game_end' ? last.client_ts : now;
+  // a Game has ended while a live game_end holds (ADR 0012): the Final Score is the latest one's, the elapsed time ends at the first
+  const ends = live.filter((e) => e.type === 'game_end');
+  const lastEnd = ends.at(-1);
+  const endAt = ends[0]?.client_ts ?? now;
   const score = latestScores(live);
   // the Shift still on court runs to the strip's latest scores, and to the End Game once the Game is over
   if (onCourtSince) shifts.push(shiftBetween(onCourtSince, { at: endAt, scores: score }));
@@ -335,7 +337,7 @@ export function fold(events: EventRow[], now: string): Fold {
       base: latest.base ?? undefined,
       stolen: latest.stolen ?? undefined,
     },
-    ended: last?.type === 'game_end',
-    final: last?.type === 'game_end' ? snapshotOf(last) : undefined,
+    ended: ends.length > 0,
+    final: lastEnd && snapshotOf(lastEnd),
   };
 }
