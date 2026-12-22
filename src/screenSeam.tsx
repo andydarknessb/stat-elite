@@ -19,6 +19,7 @@ export type LiveReads = Pick<
   | 'practiceFocus'
   | 'gameSummary'
   | 'backlogEntry'
+  | 'correction'
   | 'canRemoveGame'
   | 'liveGame'
   | 'gameCopyText'
