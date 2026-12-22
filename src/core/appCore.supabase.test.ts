@@ -516,3 +516,38 @@ test("a Season a Phone holds from before removals, with no removed value, is hid
   expect((await owner.core.home()).athlete?.numbers.basketball).toBe('12');
   expect((await owner.core.seasons(athleteId)).filter((entry) => entry.id !== undefined)).toEqual([]);
 });
+
+test('a Correction syncs through the real schema: nothing is refused, and the server holds the Retraction, the made 3 in an earlier Period and the new End Game', async () => {
+  const db = await schemaDatabase();
+  const owner = phone(db);
+  await signIn(owner.core, 'casey@example.com');
+  const athleteId = await owner.core.addAthlete({ name: 'Casey' });
+  const gameId = await owner.core.startGame({ athleteId, opponentName: 'Hawks', gameDate: '2026-10-30', sport: 'basketball', periodFormat: 'quarters' });
+  const miss = await owner.core.recordShot(gameId, { x: 10, y: 40, value: 3, made: false });
+  await owner.core.nextPeriod(gameId);
+  await owner.core.endGame(gameId, { teamScore: 40, opponentScore: 38 });
+  await settled(owner);
+
+  // the missed 3 is removed, a made 3 is added to Period 1, and the Final Score moves up by 3
+  await owner.core.correctGame(gameId, {
+    opponentName: 'Hawks',
+    gameDate: '2026-10-30',
+    final: { team: 43, opponent: 38 },
+    removed: [miss.id],
+    added: [{ period: 1, type: 'shot', x: 10, y: 40, value: 3, made: true }],
+  });
+  await settled(owner);
+  expect(await owner.core.sync()).toEqual({ notSynced: 0, refused: false });
+
+  const rows = (
+    await db.query<{ type: string; period: number; retracts_id: string | null; shot_value: number | null; made: boolean | null; team_score: number | null; opponent_score: number | null }>(
+      'select type, period, retracts_id, shot_value, made, team_score, opponent_score from events where game_id = $1 order by seq',
+      [gameId],
+    )
+  ).rows;
+  expect(rows.slice(-3)).toEqual([
+    expect.objectContaining({ type: 'retraction', period: 1, retracts_id: miss.id }),
+    expect.objectContaining({ type: 'shot', period: 1, shot_value: 3, made: true }),
+    expect.objectContaining({ type: 'game_end', period: 2, team_score: 43, opponent_score: 38 }),
+  ]);
+});
