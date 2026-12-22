@@ -1907,17 +1907,17 @@ const clampSpot = (n: number) => Math.min(100, Math.max(0, n));
 
 /** Shot entry: tap the spot, then MAKE or MISS. Nothing is saved until the result tap (plan: Shot entry). */
 function ShotEntry({
-  run,
-  gameId,
   threePointers,
   tally,
-  onRecorded,
+  onShot,
+  onTurnOnThreePointers,
 }: {
-  run: Run;
-  gameId: string;
   threePointers: boolean;
   tally: string;
-  onRecorded: (label: string) => void;
+  /** `refused` puts the Spot back if the store refuses the Shot */
+  onShot: (shot: PendingShot & { made: boolean }, refused: () => void) => void;
+  /** Shown only when given; `onDone` runs once the store has turned Three-Pointers on */
+  onTurnOnThreePointers?: (onDone: () => void) => void;
 }) {
   const [pending, setPending] = useState<PendingShot>();
   const court = useRef<SVGSVGElement>(null);
@@ -1951,17 +1951,12 @@ function ShotEntry({
     if (!pending || !value) return;
     const spot = pending;
     setPending(undefined);
-    run((core) => core.recordShot(gameId, { x: spot.x, y: spot.y, value, made }), {
-      onDone: () => onRecorded(shotLabel(value, made)),
-      onRefused: () => setPending((current) => current ?? spot),
-    });
+    onShot({ x: spot.x, y: spot.y, value, made }, () => setPending((current) => current ?? spot));
   };
   // the 3PT button that replaces this one is disabled until a Spot is picked, so the court takes a keyboard Recorder's focus (#248)
   const turnOn = () =>
-    run((core) => core.turnOnThreePointers(gameId), {
-      onDone: () => {
-        if (!pending) court.current?.focus();
-      },
+    onTurnOnThreePointers?.(() => {
+      if (!pending) court.current?.focus();
     });
   return (
     <div className="shot-entry">
@@ -1974,9 +1969,11 @@ function ShotEntry({
             3PT
           </button>
         ) : (
-          <button className="turn-on" onClick={turnOn}>
-            Turn on 3PT
-          </button>
+          onTurnOnThreePointers && (
+            <button className="turn-on" onClick={turnOn}>
+              Turn on 3PT
+            </button>
+          )
         )}
         <button className="make" disabled={!pending} onClick={() => record(true)}>
           MAKE
@@ -1986,6 +1983,106 @@ function ShotEntry({
         </button>
         <p className="shot-count">{tally}</p>
       </div>
+    </div>
+  );
+}
+
+/** The Free Throw row: MAKE and MISS record one, and the count reads made/attempted. */
+function FreeThrowRow({ made, attempted, onFreeThrow }: { made: number; attempted: number; onFreeThrow: (made: boolean) => void }) {
+  return (
+    <div className="free-throws" role="group" aria-label="Free Throw">
+      <button className="make" onClick={() => void onFreeThrow(true)}>
+        MAKE
+      </button>
+      <span className="ft-count">
+        <small>Free Throws</small>
+        <span className="count">
+          {made}/{attempted}
+        </span>
+      </span>
+      <button className="miss" onClick={() => void onFreeThrow(false)}>
+        MISS
+      </button>
+    </div>
+  );
+}
+
+/** The stat tiles: one tap records a Stat; `flash` is the tile LiveGame flashes once the store saves it. */
+function StatTiles({ tiles, flash, onTile }: { tiles: Record<TileEventType, number>; flash?: TileEventType; onTile: (type: TileEventType) => void }) {
+  return (
+    <div className="tiles">
+      {(Object.keys(TILE_LABELS) as TileEventType[]).map((type) => (
+        <button key={type} className={flash === type ? 'tile flash' : 'tile'} onClick={() => void onTile(type)}>
+          {TILE_LABELS[type]} <span className="count">{tiles[type]}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** The Outcome grid and its RBI chips. The armed Outcome stays in LiveGame: Undo and Next period clear it, and the batting line hides while it is up. */
+function PlateAppearanceEntry({
+  pending,
+  onPending,
+  onPlateAppearance,
+}: {
+  pending?: Outcome;
+  onPending: (outcome?: Outcome) => void;
+  onPlateAppearance: (entry: { outcome: Outcome; rbi: number }) => void;
+}) {
+  return (
+    <>
+      <div className="outcomes" role="group" aria-label="Outcome">
+        <div className="group-head">
+          <span className="group-label">Outcome</span>
+        </div>
+        {OUTCOMES.map((outcome) => (
+          <button key={outcome} aria-pressed={pending === outcome} className={pending === outcome ? 'primary' : undefined} onClick={() => onPending(outcome)}>
+            {OUTCOME_LABELS[outcome]}
+          </button>
+        ))}
+      </div>
+      {pending && (
+        <div className="rbi" role="group" aria-label="RBI">
+          <div className="group-head">
+            <span className="group-label">RBI?</span>
+            <button onClick={() => onPending(undefined)}>Cancel</button>
+          </div>
+          {[0, 1, 2, 3, 4].map((rbi) => (
+            <button key={rbi} onClick={() => onPlateAppearance({ outcome: pending, rbi })}>
+              {rbi} RBI
+            </button>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** The Base row, up while the Athlete is on base. Stole stays in LiveGame: a Game Complete unmounts this row, and Stole must survive it. */
+function BaserunningEntry({
+  onBase,
+  stealing,
+  onStealing,
+  onBaserunning,
+}: {
+  onBase?: Base;
+  stealing: boolean;
+  onStealing: (stealing: boolean) => void;
+  onBaserunning: (move: { base: BaseMove; stolen: boolean }) => void;
+}) {
+  if (!onBase) return null;
+  return (
+    <div className="base-moves" role="group" aria-label="Base">
+      <Diamond onBase={onBase} />
+      <button className={stealing ? 'primary' : undefined} aria-pressed={stealing} onClick={() => onStealing(!stealing)}>
+        Stole
+      </button>
+      {movesFrom(onBase).map((base) => (
+        <button key={base} onClick={() => void onBaserunning({ base, stolen: stealing })}>
+          {BASE_LABELS[base]}
+        </button>
+      ))}
     </div>
   );
 }
@@ -2143,9 +2240,7 @@ function LiveGame({ gameId, onEnded, onDone }: { gameId: string; onEnded: (gameI
   const tapFreeThrow = (made: boolean) => run((core) => core.recordFreeThrow(gameId, made), { onDone: () => setToast({ label: freeThrowLabel(made) }) });
   const tapPitch = (pitch: Pitch) => run((core) => core.recordPitch(gameId, pitch), { onDone: () => setToast({ label: PITCH_LABELS[pitch] }) });
   // the armed Outcome clears at the tap and comes back if the store refuses it
-  const pick = (rbi: number) => {
-    if (!pending) return;
-    const outcome = pending;
+  const pick = ({ outcome, rbi }: { outcome: Outcome; rbi: number }) => {
     setPending(undefined);
     run((core) => core.recordPlateAppearance(gameId, { outcome, rbi }), {
       onDone: () => setToast({ label: outcomeLabel(outcome, game.count?.strikeout) }),
@@ -2153,14 +2248,20 @@ function LiveGame({ gameId, onEnded, onDone }: { gameId: string; onEnded: (gameI
     });
   };
   // Stole clears at the tap and comes back if the store refuses the move
-  const tapBase = (base: BaseMove) => {
-    const stolen = stealing;
+  const tapBase = ({ base, stolen }: { base: BaseMove; stolen: boolean }) => {
     setStealing(false);
     run((core) => core.recordBaserunning(gameId, { base, stolen }), {
       onDone: () => setToast({ label: baseLabel(base, stolen) }),
       onRefused: () => setStealing(stolen),
     });
   };
+  // the Spot comes back through refused if the store refuses the Shot (ShotEntry)
+  const tapShot = (shot: PendingShot & { made: boolean }, refused: () => void) =>
+    run((core) => core.recordShot(gameId, shot), {
+      onDone: () => setToast({ label: shotLabel(shot.value, shot.made) }),
+      onRefused: refused,
+    });
+  const turnOnThreePointers = (onDone: () => void) => run((core) => core.turnOnThreePointers(gameId), { onDone });
   const adjust = (side: 'team' | 'opponent', delta: 1 | -1) => {
     run((core) => core.adjustScore(gameId, side, delta), { onDone: () => setToast({ label: EVENT_LABELS.score }) });
   };
@@ -2196,32 +2297,11 @@ function LiveGame({ gameId, onEnded, onDone }: { gameId: string; onEnded: (gameI
   const closed = game.onCourt ? game.shifts.slice(0, -1) : game.shifts;
   const shots = (
     <>
-      <ShotEntry run={run} gameId={gameId} threePointers={game.threePointers} tally={shotTallyText(game)} onRecorded={(label) => setToast({ label })} />
-      <div className="free-throws" role="group" aria-label="Free Throw">
-        <button className="make" onClick={() => void tapFreeThrow(true)}>
-          MAKE
-        </button>
-        <span className="ft-count">
-          <small>Free Throws</small>
-          <span className="count">
-            {game.freeThrows.made}/{game.freeThrows.attempted}
-          </span>
-        </span>
-        <button className="miss" onClick={() => void tapFreeThrow(false)}>
-          MISS
-        </button>
-      </div>
+      <ShotEntry threePointers={game.threePointers} tally={shotTallyText(game)} onShot={tapShot} onTurnOnThreePointers={turnOnThreePointers} />
+      <FreeThrowRow made={game.freeThrows.made} attempted={game.freeThrows.attempted} onFreeThrow={tapFreeThrow} />
     </>
   );
-  const otherStats = (
-    <div className="tiles">
-      {(Object.keys(TILE_LABELS) as TileEventType[]).map((type) => (
-        <button key={type} className={flash?.type === type ? 'tile flash' : 'tile'} onClick={() => void tap(type)}>
-          {TILE_LABELS[type]} <span className="count">{game.tiles[type]}</span>
-        </button>
-      ))}
-    </div>
-  );
+  const otherStats = <StatTiles tiles={game.tiles} flash={flash?.type} onTile={tap} />;
   // softball and baseball: one tap on an Outcome, then its RBI chip records the Plate Appearance
   const plateAppearance = (
     <section className="plate-appearance" aria-label="Plate Appearance">
@@ -2237,47 +2317,8 @@ function LiveGame({ gameId, onEnded, onDone }: { gameId: string; onEnded: (gameI
           </button>
         ))}
       </div>
-      <div className="outcomes" role="group" aria-label="Outcome">
-        <div className="group-head">
-          <span className="group-label">Outcome</span>
-        </div>
-        {OUTCOMES.map((outcome) => (
-          <button
-            key={outcome}
-            aria-pressed={pending === outcome}
-            className={pending === outcome ? 'primary' : undefined}
-            onClick={() => setPending(outcome)}
-          >
-            {OUTCOME_LABELS[outcome]}
-          </button>
-        ))}
-      </div>
-      {pending && (
-        <div className="rbi" role="group" aria-label="RBI">
-          <div className="group-head">
-            <span className="group-label">RBI?</span>
-            <button onClick={() => setPending(undefined)}>Cancel</button>
-          </div>
-          {[0, 1, 2, 3, 4].map((rbi) => (
-            <button key={rbi} onClick={() => void pick(rbi)}>
-              {rbi} RBI
-            </button>
-          ))}
-        </div>
-      )}
-      {game.onBase && (
-        <div className="base-moves" role="group" aria-label="Base">
-          <Diamond onBase={game.onBase} />
-          <button className={stealing ? 'primary' : undefined} aria-pressed={stealing} onClick={() => setStealing(!stealing)}>
-            Stole
-          </button>
-          {movesFrom(game.onBase).map((base) => (
-            <button key={base} onClick={() => void tapBase(base)}>
-              {BASE_LABELS[base]}
-            </button>
-          ))}
-        </div>
-      )}
+      <PlateAppearanceEntry pending={pending} onPending={setPending} onPlateAppearance={pick} />
+      <BaserunningEntry onBase={game.onBase} stealing={stealing} onStealing={setStealing} onBaserunning={tapBase} />
       {/* softball: the batting line leaves the screen while the RBI or Base group is up; it stays in the page (#273) */}
       <dl className="batting" hidden={Boolean(pending || game.onBase)}>
         {[
