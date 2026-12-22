@@ -595,6 +595,36 @@ test('editing an Athlete changes its name and number and stamps updated_at with 
   });
 });
 
+test('addAthlete refuses a name or jersey number holding U+0000, with no row written or queued, and takes the same Athlete without it', async () => {
+  const { core, inspect } = setup();
+  const refused = [['Ca\x00sey', '12'], ['\x00', '12'], ['Casey', '1\x002'], ['Casey', '\x00']];
+
+  for (const [name, jerseyNumber] of refused) {
+    await expect(core.addAthlete({ name, jerseyNumber })).rejects.toThrow("That name or number holds a character that can't be saved");
+  }
+  expect(await inspect.athletes.count()).toBe(0);
+  expect(await inspect.outbox.count()).toBe(0);
+
+  await expect(core.addAthlete({ name: 'Casey', jerseyNumber: '12' })).resolves.toEqual(expect.any(String));
+  expect(await inspect.outbox.count()).toBe(1);
+});
+
+test('editAthlete refuses a name or jersey number holding U+0000, with the Athlete row as it was and nothing queued', async () => {
+  const { core, inspect, server } = setup();
+  const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  const before = await inspect.athletes.get(athleteId);
+  const outbox = await inspect.outbox.count();
+  const later = createAppCore({ clock: () => new Date('2026-10-30T19:00:00Z'), store: inspect, server });
+
+  await expect(later.editAthlete({ id: athleteId, name: 'Ca\x00sey', jerseyNumber: '12' })).rejects.toThrow("That name or number holds a character that can't be saved");
+  await expect(later.editAthlete({ id: athleteId, name: 'Casey', jerseyNumber: '7\x00' })).rejects.toThrow("That name or number holds a character that can't be saved");
+  expect(await inspect.athletes.get(athleteId)).toEqual(before);
+  expect(await inspect.outbox.count()).toBe(outbox);
+
+  await later.editAthlete({ id: athleteId, name: 'Casey Jones', jerseyNumber: '7' });
+  expect(await inspect.athletes.get(athleteId)).toMatchObject({ name: 'Casey Jones', jersey_number: '7' });
+});
+
 test('editing an Athlete with a photo sets it on this phone; an edit with no photo keeps the stored one', async () => {
   const { core, inspect } = setup();
   const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
@@ -5193,6 +5223,37 @@ test('a Season for an Athlete the Phone does not hold is refused, and nothing is
   await expect(core.startSeason({ athleteId: 'gone', sport: 'basketball', startDate: '2026-10-30', jerseyNumber: '7' })).rejects.toThrow('This Athlete is not on this Phone');
   expect(await inspect.seasons.count()).toBe(0);
   expect(await inspect.outbox.count()).toBe(0);
+});
+
+test('startSeason refuses a jersey number holding U+0000, with no Season written or queued, and takes the same Season without it', async () => {
+  const t = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await t.core.addAthlete({ name: 'Casey' });
+  const start = (jerseyNumber: string) => t.core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-30', jerseyNumber });
+  const outbox = await t.inspect.outbox.count();
+
+  for (const jerseyNumber of ['7\x00', '\x00']) {
+    await expect(start(jerseyNumber)).rejects.toThrow("That name or number holds a character that can't be saved");
+  }
+  expect(await t.inspect.seasons.count()).toBe(0);
+  expect(await t.inspect.outbox.count()).toBe(outbox);
+
+  await expect(start('7')).resolves.toEqual(expect.any(String));
+  await expect(t.core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-11-01', jerseyNumber: '8' })).resolves.toEqual(expect.any(String));
+});
+
+test('editSeason refuses a jersey number holding U+0000, with the Season row as it was and nothing queued', async () => {
+  const t = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await t.core.addAthlete({ name: 'Casey' });
+  const id = await t.core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-30', jerseyNumber: '7' });
+  const before = await t.inspect.seasons.get(id);
+  const outbox = await t.inspect.outbox.count();
+
+  await expect(t.core.editSeason({ id, startDate: '2026-10-30', jerseyNumber: '9\x00' })).rejects.toThrow("That name or number holds a character that can't be saved");
+  expect(await t.inspect.seasons.get(id)).toEqual(before);
+  expect(await t.inspect.outbox.count()).toBe(outbox);
+
+  await t.core.editSeason({ id, startDate: '2026-10-30', jerseyNumber: '9' });
+  expect(await t.inspect.seasons.get(id)).toMatchObject({ jersey_number: '9' });
 });
 
 test("moving a Season's start date back takes the Games on or after it", async () => {
