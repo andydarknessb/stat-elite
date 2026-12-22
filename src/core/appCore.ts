@@ -19,7 +19,7 @@ import { createPhoneAccount } from './phoneAccount';
 import { createOtherPhones, type GoneMember } from './otherPhones';
 import { battingRates, fold, isTile, type Base, type Batting, type Baserunning, type Counts, type Fold, type PitchCount, type Scores, type ShotSpot, type Shift, type Undoable } from './eventLog';
 import { HALF_COURT } from './court';
-import { backlogProblem, eventsFromTotals, isRealDay, NO_FIELDS } from './totals';
+import { backlogProblem, eventsFromTotals, hasNul, isRealDay, NO_FIELDS } from './totals';
 import { createSync } from './sync';
 import { gameLineText, initials, labelled, seasonLabel, signed, type Member } from './words';
 
@@ -656,7 +656,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
       threePointers = true,
     }: { athleteId: string; opponentName: string; gameDate: string; threePointers?: boolean } & GameFormat): Promise<string> {
       const opponent = opponentName.trim();
-      if (!opponent || !/^\d{4}-\d{2}-\d{2}$/.test(gameDate)) throw new Error('A Game needs an Opponent and a date');
+      if (!opponent || hasNul(opponent) || !/^\d{4}-\d{2}-\d{2}$/.test(gameDate) || !isRealDay(gameDate)) throw new Error('A Game needs an Opponent and a date');
       if (gameDate > localDate(clock())) throw new Error("A Game can't be dated after today.");
       const id = crypto.randomUUID();
       const date = clock();
@@ -934,7 +934,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
         // the details are checked as startGame checks them, and the Final Score as End Game does
         const opponent = change.opponentName.trim();
         const { gameDate, final } = change;
-        if (!opponent || !/^\d{4}-\d{2}-\d{2}$/.test(gameDate) || !isRealDay(gameDate)) throw new Error('A Game needs an Opponent and a date');
+        if (!opponent || hasNul(opponent) || !/^\d{4}-\d{2}-\d{2}$/.test(gameDate) || !isRealDay(gameDate)) throw new Error('A Game needs an Opponent and a date');
         if (gameDate > localDate(clock())) throw new Error("A Game can't be dated after today.");
         if (!isScore(final.team) || !isScore(final.opponent)) throw new Error('A Final Score is whole numbers from 0 to 999.');
 
