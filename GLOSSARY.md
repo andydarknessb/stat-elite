@@ -99,8 +99,12 @@ Retracting the most recent Events, newest first. A retracted Event no longer cou
 _Avoid_: delete, cancel
 
 **Retraction**:
-An Event recording that an earlier Event was undone.
+An Event recording that an earlier Event was undone, or removed in a Correction.
 _Avoid_: deletion, tombstone
+
+**Correction**:
+A change to a finished recorded Game after Done, made by its Recorder on its Recording Phone: its Opponent, date or Final Score, Events removed by Retraction, and missed Events added to a Period.
+_Avoid_: amend, fix, edit stats
 
 ## Basketball
 

@@ -1,6 +1,7 @@
 import type { AthleteFate, FeedGame, Line, LiveGame, Zone } from './appCore';
 import type { Batting, StrikeKind, Undoable, UndoableType } from './eventLog';
 import type { BaseMove, Outcome, Pitch, TileEventType } from './store';
+import type { MemberRow } from './server';
 
 /** The basketball tile Events' labels, on the live screen and in the Totals form. */
 export const TILE_LABELS: Record<TileEventType, string> = {
@@ -172,3 +173,10 @@ export const gameLineText = (game: Pick<FeedGame, 'sport' | 'line' | 'batting' |
   game.sport === 'basketball'
     ? lineText(game.line)
     : `${battingText(game.batting)} · ${game.baserunning.runs} R · ${game.baserunning.stolenBases} SB`;
+
+/** A Member as the Owner's list shows it: named by its sign-in email, or by when it joined when none was recorded. */
+export type Member = MemberRow & { label: string };
+export const labelled = (member: MemberRow): Member => ({
+  ...member,
+  label: member.email ?? `Joined ${new Date(member.joined_at).toLocaleDateString()}`,
+});

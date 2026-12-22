@@ -3,9 +3,9 @@ import Dexie, { liveQuery } from 'dexie';
 import { AuthApiError, AuthRetryableFetchError } from '@supabase/supabase-js';
 import { expect, test, vi } from 'vitest';
 import type { CommandCore, LiveReads } from '../screenSeam';
-import { arcPreset, createAppCore, periodLabel, SEASON_EDIT_REFUSED, SEASON_NEEDS_DATE, SEASON_REFUSED, type Base, type BacklogEntry, type GameFeed, type GameFormat } from './appCore';
+import { arcPreset, createAppCore, periodLabel, SEASON_EDIT_REFUSED, SEASON_NEEDS_DATE, SEASON_REFUSED, type Base, type BacklogEntry, type CorrectionChange, type GameFeed, type GameFormat } from './appCore';
 import { HALF_COURT } from './court';
-import { backlogProblem } from './totals';
+import { backlogProblem, NO_FIELDS } from './totals';
 import { gameLineText } from './words';
 import { CodeTooSoon, createStandInServer, createSupabaseServer, InviteRefused, RowRefused, serverFor, type Server } from './server';
 import { openStore, OUTCOMES, type Outcome, type Pitch, type Store } from './store';
@@ -114,7 +114,7 @@ test("Game setup's Three-Pointers follow the Athlete's last recorded basketball 
   const athleteId = await t.core.addAthlete({ name: 'Casey' });
   expect((await t.core.gameSetup(athleteId)).threePointers).toBe(true);
 
-  await coreAt(t, '2026-10-28T18:00:00Z').startGame({ athleteId, ...GAME_SETUP, sport: 'basketball', periodFormat: 'quarters', threePointers: false });
+  await coreAt(t, '2026-10-28T18:00:00Z').startGame({ athleteId, ...GAME_SETUP, gameDate: '2026-10-28', sport: 'basketball', periodFormat: 'quarters', threePointers: false });
   expect((await t.core.gameSetup(athleteId)).threePointers).toBe(false);
 
   await coreAt(t, '2026-10-29T18:00:00Z').startGame({ athleteId, opponentName: 'Rams', gameDate: '2026-10-29', sport: 'softball', periodFormat: 'innings' });
@@ -131,8 +131,8 @@ test('Game setup skips a removed basketball Game, so the Game before it sets Thr
   const t = setup(new Date(2026, 9, 30, 12));
   const athleteId = await t.core.addAthlete({ name: 'Casey' });
   await signInWithCode(t.core, 'casey@example.com');
-  await coreAt(t, '2026-10-28T18:00:00Z').startGame({ athleteId, ...GAME_SETUP, sport: 'basketball', periodFormat: 'quarters', threePointers: false });
-  const removed = await coreAt(t, '2026-10-29T18:00:00Z').startGame({ athleteId, ...GAME_SETUP, sport: 'basketball', periodFormat: 'quarters' });
+  await coreAt(t, '2026-10-28T18:00:00Z').startGame({ athleteId, ...GAME_SETUP, gameDate: '2026-10-28', sport: 'basketball', periodFormat: 'quarters', threePointers: false });
+  const removed = await coreAt(t, '2026-10-29T18:00:00Z').startGame({ athleteId, ...GAME_SETUP, gameDate: '2026-10-29', sport: 'basketball', periodFormat: 'quarters' });
   await t.core.endGame(removed, { teamScore: 0, opponentScore: 0 });
   await t.core.removeGame(removed);
 
@@ -466,6 +466,42 @@ test('a Game takes the Opponent and date it was set up with, the Opponent trimme
   ).rejects.toThrow();
 });
 
+test('startGame refuses a date that is not a real day, with no row written, and takes a leap day and February 28', async () => {
+  const { core, inspect } = setup();
+  const athleteId = await core.addAthlete({ name: 'Casey' });
+  const start = (gameDate: string) => core.startGame({ athleteId, opponentName: 'Hawks', gameDate, sport: 'basketball', periodFormat: 'halves' });
+
+  for (const gameDate of ['2026-02-31', '2026-02-29']) {
+    const games = await inspect.games.count();
+    const outbox = await inspect.outbox.count();
+    await expect(start(gameDate)).rejects.toThrow('A Game needs an Opponent and a date');
+    expect(await inspect.games.count()).toBe(games);
+    expect(await inspect.outbox.count()).toBe(outbox);
+  }
+
+  const leapDay = await start('2024-02-29');
+  const february28 = await start('2026-02-28');
+  expect(await inspect.outbox.toArray()).toEqual(
+    expect.arrayContaining([expect.objectContaining({ table: 'games', id: leapDay }), expect.objectContaining({ table: 'games', id: february28 })]),
+  );
+});
+
+test('startGame refuses an Opponent holding U+0000, with no row written, and takes the same Opponent without it', async () => {
+  const { core, inspect } = setup();
+  const athleteId = await core.addAthlete({ name: 'Casey' });
+  const start = (opponentName: string) => core.startGame({ athleteId, opponentName, gameDate: '2026-10-29', sport: 'basketball', periodFormat: 'halves' });
+
+  for (const opponentName of ['Ha\x00wks', '\x00']) {
+    const games = await inspect.games.count();
+    const outbox = await inspect.outbox.count();
+    await expect(start(opponentName)).rejects.toThrow('A Game needs an Opponent and a date');
+    expect(await inspect.games.count()).toBe(games);
+    expect(await inspect.outbox.count()).toBe(outbox);
+  }
+
+  await expect(start('Hawks')).resolves.toEqual(expect.any(String));
+});
+
 test('after a reload the Game in progress shows the same count and keeps counting', async () => {
   const { core, reopen } = setup();
   const gameId = await basketballGame(core);
@@ -557,6 +593,36 @@ test('editing an Athlete changes its name and number and stamps updated_at with 
     created_at: now.toISOString(),
     updated_at: later.toISOString(),
   });
+});
+
+test('addAthlete refuses a name or jersey number holding U+0000, with no row written or queued, and takes the same Athlete without it', async () => {
+  const { core, inspect } = setup();
+  const refused = [['Ca\x00sey', '12'], ['\x00', '12'], ['Casey', '1\x002'], ['Casey', '\x00']];
+
+  for (const [name, jerseyNumber] of refused) {
+    await expect(core.addAthlete({ name, jerseyNumber })).rejects.toThrow("That name or number holds a character that can't be saved");
+  }
+  expect(await inspect.athletes.count()).toBe(0);
+  expect(await inspect.outbox.count()).toBe(0);
+
+  await expect(core.addAthlete({ name: 'Casey', jerseyNumber: '12' })).resolves.toEqual(expect.any(String));
+  expect(await inspect.outbox.count()).toBe(1);
+});
+
+test('editAthlete refuses a name or jersey number holding U+0000, with the Athlete row as it was and nothing queued', async () => {
+  const { core, inspect, server } = setup();
+  const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
+  const before = await inspect.athletes.get(athleteId);
+  const outbox = await inspect.outbox.count();
+  const later = createAppCore({ clock: () => new Date('2026-10-30T19:00:00Z'), store: inspect, server });
+
+  await expect(later.editAthlete({ id: athleteId, name: 'Ca\x00sey', jerseyNumber: '12' })).rejects.toThrow("That name or number holds a character that can't be saved");
+  await expect(later.editAthlete({ id: athleteId, name: 'Casey', jerseyNumber: '7\x00' })).rejects.toThrow("That name or number holds a character that can't be saved");
+  expect(await inspect.athletes.get(athleteId)).toEqual(before);
+  expect(await inspect.outbox.count()).toBe(outbox);
+
+  await later.editAthlete({ id: athleteId, name: 'Casey Jones', jerseyNumber: '7' });
+  expect(await inspect.athletes.get(athleteId)).toMatchObject({ name: 'Casey Jones', jersey_number: '7' });
 });
 
 test('editing an Athlete with a photo sets it on this phone; an edit with no photo keeps the stored one', async () => {
@@ -4026,6 +4092,17 @@ test('the Games feed files a Backlogged Game under its played date and marks it,
   ]);
 });
 
+test("a Game dated after today is refused by Game setup, with no row written, and a Game dated today is not", async () => {
+  const t = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await t.core.addAthlete({ name: 'Casey' });
+  const start = (gameDate: string) =>
+    t.core.startGame({ athleteId, opponentName: 'Hawks', gameDate, sport: 'basketball', periodFormat: 'quarters' });
+  await expect(start('2026-10-31')).rejects.toThrow("A Game can't be dated after today.");
+  expect(await t.inspect.games.count()).toBe(0);
+  await expect(start('2026-10-30')).resolves.toEqual(expect.any(String));
+  expect(await t.inspect.games.count()).toBe(1);
+});
+
 test('a Backlogged Game is refused, with no row written, for each entry the form must not save', async () => {
   const t = setup(new Date(2026, 9, 30, 12));
   const athleteId = await t.core.addAthlete({ name: 'Casey' });
@@ -4036,6 +4113,8 @@ test('a Backlogged Game is refused, with no row written, for each entry the form
     [backlogEntry(athleteId, { gameDate: '2026-10-31' }), "A Game can't be dated after today."],
     [backlogEntry(athleteId, { gameDate: '10/29/2026' }), 'A Game needs a date, as YYYY-MM-DD.'],
     [backlogEntry(athleteId, { opponentName: '  ' }), 'A Game needs an Opponent.'],
+    [backlogEntry(athleteId, { opponentName: 'Ha\x00wks' }), 'A Game needs an Opponent.'],
+    [backlogEntry(athleteId, { opponentName: '\x00' }), 'A Game needs an Opponent.'],
     [backlogEntry(athleteId, { totals: { ...BASKETBALL_TOTALS, team: undefined as never } }), WHOLE_NUMBERS],
     [backlogEntry(athleteId, { totals: { ...BASKETBALL_TOTALS, tiles: { ...tiles, steal: -1 } } }), WHOLE_NUMBERS],
     [backlogEntry(athleteId, { totals: { ...BASKETBALL_TOTALS, freeThrows: { made: 2.5, attempted: 7 } } }), WHOLE_NUMBERS],
@@ -4077,6 +4156,28 @@ test("editBacklog changes the Opponent, date and Totals of the Recorder's Backlo
   });
   // the upload carries the edit, so the server holds the Game as the Recorder left it
   expect(t.server.rows.games.get(gameId)).toMatchObject({ opponent_name: 'Rams', updated_at: later.toISOString(), totals: { team: 50 } });
+});
+
+test('editBacklog refuses an Opponent holding U+0000, with the Game row as it was, and takes the same Opponent without it', async () => {
+  const t = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await t.core.addAthlete({ name: 'Casey' });
+  await signInWithCode(t.core, 'casey@example.com');
+  const gameId = await t.core.backlogGame(backlogEntry(athleteId));
+  await t.core.flush();
+  const game = await t.inspect.games.get(gameId);
+  const games = await t.inspect.games.count();
+  const outbox = await t.inspect.outbox.count();
+  const editor = createAppCore({ clock: () => new Date(2026, 9, 31, 9), store: t.inspect, server: t.server });
+  const edit = (opponentName: string) => ({ opponentName, gameDate: '2026-10-28', totals: BASKETBALL_TOTALS });
+
+  await expect(editor.editBacklog(gameId, edit('Ha\x00wks'))).rejects.toThrow('A Game needs an Opponent.');
+  await expect(editor.editBacklog(gameId, edit('\x00'))).rejects.toThrow('A Game needs an Opponent.');
+  expect(await t.inspect.games.get(gameId)).toEqual(game);
+  expect(await t.inspect.games.count()).toBe(games);
+  expect(await t.inspect.outbox.count()).toBe(outbox);
+
+  await editor.editBacklog(gameId, edit('Hawks'));
+  expect(await t.inspect.games.get(gameId)).toMatchObject({ opponent_name: 'Hawks', game_date: '2026-10-28' });
 });
 
 test('editBacklog refuses a live Game and an account that is not the Recorder, and backlogEntry prefills for the Recorder only', async () => {
@@ -4150,6 +4251,278 @@ test('removeGame throws, with no row changed and nothing queued, for a Game in p
   expect(await member.inspect.outbox.count()).toBe(0);
 
   expect(await t.inspect.games.toArray()).toEqual(before);
+});
+
+// a signed-in Casey's finished basketball Game: a made 2 and a missed 3 in Period 1, on court for both, a score Event between, Period 2 begins, End Game at 10–8
+async function correctableGame() {
+  const t = setup(new Date(2026, 9, 30, 12));
+  await signInWithCode(t.core, 'casey@example.com');
+  const athleteId = await t.core.addAthlete({ name: 'Casey' });
+  const gameId = await t.core.startGame({ athleteId, ...GAME_SETUP, sport: 'basketball', periodFormat: 'quarters' });
+  const subIn = await t.core.toggleSub(gameId);
+  const made = await t.core.recordShot(gameId, { x: 50, y: 20, value: 2, made: true });
+  await t.core.adjustScore(gameId, 'opponent', 1);
+  const miss = await t.core.recordShot(gameId, { x: 50, y: 90, value: 3, made: false });
+  await t.core.nextPeriod(gameId);
+  await t.core.toggleSub(gameId);
+  await t.core.endGame(gameId, { teamScore: 10, opponentScore: 8 });
+  await t.core.flush();
+  return { ...t, athleteId, gameId, subIn, made, miss };
+}
+
+// a Correction run a day on, so an Opponent or date change moves updated_at
+const LATER = new Date(2026, 9, 31, 9);
+const KEPT: CorrectionChange = { opponentName: 'Hawks', gameDate: '2026-10-30', final: { team: 10, opponent: 8 }, removed: [], added: [] };
+
+test('correction lists only the counted Events of a finished recorded Game, with its details', async () => {
+  const t = await correctableGame();
+  const softball = await t.core.startGame({ athleteId: t.athleteId, ...GAME_SETUP, sport: 'softball', periodFormat: 'innings' });
+  await t.core.recordPitch(softball, 'called_strike');
+  const strikeout = await t.core.recordPlateAppearance(softball, { outcome: 'strikeout', rbi: 0 });
+  await t.core.endGame(softball, { teamScore: 1, opponentScore: 0 });
+
+  expect(await t.core.correction(t.gameId)).toEqual({
+    sport: 'basketball',
+    opponentName: 'Hawks',
+    gameDate: '2026-10-30',
+    final: { team: 10, opponent: 8 },
+    threePointers: true,
+    periodFormat: 'quarters',
+    today: '2026-10-30',
+    lastPeriod: 2,
+    events: [
+      { id: t.made.id, period: 1, type: 'shot', x: 50, y: 20, value: 2, made: true },
+      { id: t.miss.id, period: 1, type: 'shot', x: 50, y: 90, value: 3, made: false },
+    ],
+  });
+  expect(await t.core.correction(softball)).toEqual({
+    sport: 'softball',
+    opponentName: 'Hawks',
+    gameDate: '2026-10-30',
+    final: { team: 1, opponent: 0 },
+    threePointers: true,
+    periodFormat: 'innings',
+    today: '2026-10-30',
+    lastPeriod: 1,
+    events: [{ id: strikeout.id, period: 1, type: 'plate_appearance', outcome: 'strikeout', rbi: 0 }],
+  });
+});
+
+test("correction is undefined for a Game in progress, a Backlogged Game, a removed Game, and the same Game on a Member's Phone or the Recorder's second Phone", async () => {
+  const t = await correctableGame();
+  const live = await t.core.startGame({ athleteId: t.athleteId, ...GAME_SETUP, sport: 'basketball', periodFormat: 'quarters' });
+  const backlogged = await t.core.backlogGame(backlogEntry(t.athleteId));
+  expect(await t.core.correction(live)).toBeUndefined();
+  expect(await t.core.correction(backlogged)).toBeUndefined();
+
+  const member = otherAccount(t.server);
+  const token = await t.core.createInvite(t.athleteId);
+  await signInWithCode(member.core, 'sam@example.com');
+  await member.core.acceptInvite(token);
+  expect(await member.core.correction(t.gameId)).toBeUndefined();
+
+  const second = phoneOn(t.server);
+  await signInWithCode(second.core, 'casey@example.com');
+  await second.core.refresh();
+  expect(await second.core.correction(t.gameId)).toBeUndefined();
+  expect(await t.core.correction(t.gameId)).toBeDefined();
+
+  await coreAt(t, LATER.toISOString()).removeGame(t.gameId);
+  expect(await t.core.correction(t.gameId)).toBeUndefined();
+});
+
+test('correctGame swaps a missed 3 for a made 3 in Period 2: points go up by 3, and the Retraction, the Shot and a new End Game are queued in that order', async () => {
+  const t = await correctableGame();
+  t.link.up = false;
+  expect((await t.core.liveGame(t.gameId))?.points).toBe(2);
+
+  await coreAt(t, LATER.toISOString()).correctGame(t.gameId, {
+    ...KEPT,
+    removed: [t.miss.id],
+    added: [{ period: 2, type: 'shot', x: 50, y: 90, value: 3, made: true }],
+  });
+
+  expect((await t.core.liveGame(t.gameId))?.points).toBe(5);
+  const written = (await t.inspect.events.where('game_id').equals(t.gameId).sortBy('seq')).slice(-3);
+  expect(written).toEqual([
+    expect.objectContaining({ type: 'retraction', retracts_id: t.miss.id, period: 1 }),
+    expect.objectContaining({ type: 'shot', period: 2, court_x: 50, court_y: 90, shot_value: 3, made: true }),
+    expect.objectContaining({ type: 'game_end', team_score: 10, opponent_score: 8, period: 2 }),
+  ]);
+  expect(await t.inspect.outbox.toArray()).toEqual(written.map(({ id }) => expect.objectContaining({ table: 'events', id })));
+});
+
+test('a Final Score change alone writes one game_end, and no row update', async () => {
+  const t = await correctableGame();
+  t.link.up = false;
+  const game = await t.inspect.games.get(t.gameId);
+  const events = await t.inspect.events.count();
+  const outbox = await t.inspect.outbox.count();
+
+  await coreAt(t, LATER.toISOString()).correctGame(t.gameId, { ...KEPT, final: { team: 12, opponent: 8 } });
+
+  expect(await t.inspect.events.count()).toBe(events + 1);
+  expect(await t.inspect.outbox.count()).toBe(outbox + 1);
+  expect((await t.inspect.events.where('game_id').equals(t.gameId).sortBy('seq')).at(-1)).toMatchObject({ type: 'game_end', team_score: 12, opponent_score: 8, period: 2 });
+  expect(await t.inspect.games.get(t.gameId)).toEqual(game);
+  expect((await t.core.gameSummary(t.gameId))?.final).toEqual({ team: 12, opponent: 8 });
+});
+
+test('an Opponent change alone updates the Game row with a new updated_at, and writes no Event', async () => {
+  const t = await correctableGame();
+  t.link.up = false;
+  const events = await t.inspect.events.count();
+
+  await coreAt(t, LATER.toISOString()).correctGame(t.gameId, { ...KEPT, opponentName: ' Rams ' });
+
+  expect(await t.inspect.games.get(t.gameId)).toMatchObject({ opponent_name: 'Rams', updated_at: LATER.toISOString() });
+  expect(await t.inspect.events.count()).toBe(events);
+  expect(await t.inspect.outbox.toArray()).toEqual([expect.objectContaining({ table: 'games', id: t.gameId })]);
+});
+
+test('a Correction that changes nothing writes no Event and no Outbox row', async () => {
+  const t = await correctableGame();
+  t.link.up = false;
+  const game = await t.inspect.games.get(t.gameId);
+  const events = await t.inspect.events.count();
+  const outbox = await t.inspect.outbox.count();
+
+  await coreAt(t, LATER.toISOString()).correctGame(t.gameId, KEPT);
+
+  expect(await t.inspect.events.count()).toBe(events);
+  expect(await t.inspect.outbox.count()).toBe(outbox);
+  expect(await t.inspect.games.get(t.gameId)).toEqual(game);
+});
+
+test('correctGame refuses each change it should, and writes no Event and no Outbox row', async () => {
+  const t = await correctableGame();
+  const live = await t.core.startGame({ athleteId: t.athleteId, ...GAME_SETUP, sport: 'basketball', periodFormat: 'quarters' });
+  const backlogged = await t.core.backlogGame(backlogEntry(t.athleteId));
+  const threesOff = await t.core.startGame({ athleteId: t.athleteId, ...GAME_SETUP, sport: 'basketball', periodFormat: 'quarters', threePointers: false });
+  await t.core.endGame(threesOff, { teamScore: 2, opponentScore: 0 });
+  const member = otherAccount(t.server);
+  const token = await t.core.createInvite(t.athleteId);
+  await signInWithCode(member.core, 'sam@example.com');
+  await member.core.acceptInvite(token);
+  const second = phoneOn(t.server);
+  await signInWithCode(second.core, 'casey@example.com');
+  await second.core.refresh();
+  await t.core.flush();
+  t.link.up = false;
+
+  const refused = async (core: ReturnType<typeof createAppCore>, inspect: Store, gameId: string, change: CorrectionChange, message: string) => {
+    const events = await inspect.events.count();
+    const outbox = await inspect.outbox.count();
+    await expect(core.correctGame(gameId, change)).rejects.toThrow(message);
+    expect(await inspect.events.count()).toBe(events);
+    expect(await inspect.outbox.count()).toBe(outbox);
+  };
+  const onMiss = (added: CorrectionChange['added']): CorrectionChange => ({ ...KEPT, added });
+  const outsideCourt = 'A Shot needs a spot on the court and a value of 2 or 3';
+  const period = 'A Period must be from 1 to the last Period';
+  const counted = 'A Correction can only remove a live counted Event of this Game';
+
+  await refused(t.core, t.inspect, t.gameId, { ...KEPT, removed: ['no-such-event'] }, counted);
+  await refused(t.core, t.inspect, t.gameId, { ...KEPT, removed: [t.miss.id, t.miss.id] }, 'A Correction removes each Event once');
+  await refused(t.core, t.inspect, t.gameId, { ...KEPT, removed: [t.subIn.id] }, counted);
+  await refused(t.core, t.inspect, t.gameId, onMiss([{ period: 0, type: 'free_throw', made: true }]), period);
+  await refused(t.core, t.inspect, t.gameId, onMiss([{ period: 3, type: 'free_throw', made: true }]), period);
+  await refused(t.core, t.inspect, t.gameId, onMiss([{ period: 1, type: 'shot', x: 101, y: 90, value: 2, made: true }]), outsideCourt);
+  await refused(t.core, t.inspect, t.gameId, onMiss([{ period: 1, type: 'sub_in' } as never]), 'A Correction can only add a counted Event');
+  await refused(t.core, t.inspect, threesOff, onMiss([{ period: 1, type: 'shot', x: 50, y: 90, value: 3, made: true }]), 'This Game has Three-Pointers off');
+  await refused(t.core, t.inspect, t.gameId, { ...KEPT, final: { team: 1000, opponent: 8 } }, 'A Final Score is whole numbers from 0 to 999');
+  await refused(t.core, t.inspect, t.gameId, { ...KEPT, final: { team: 2.5, opponent: 8 } }, 'A Final Score is whole numbers from 0 to 999');
+  await refused(t.core, t.inspect, t.gameId, { ...KEPT, gameDate: '2026-10-31' }, "A Game can't be dated after today.");
+  await refused(t.core, t.inspect, t.gameId, { ...KEPT, opponentName: '  ' }, 'A Game needs an Opponent and a date');
+  await refused(t.core, t.inspect, t.gameId, { ...KEPT, gameDate: '2026-02-30' }, 'A Game needs an Opponent and a date');
+  await refused(t.core, t.inspect, t.gameId, { ...KEPT, gameDate: 'not-a-date' }, 'A Game needs an Opponent and a date');
+  await refused(t.core, t.inspect, t.gameId, { ...KEPT, opponentName: 'Ha\x00wks' }, 'A Game needs an Opponent and a date');
+  await refused(t.core, t.inspect, t.gameId, { ...KEPT, opponentName: '\x00' }, 'A Game needs an Opponent and a date');
+  expect((await t.inspect.games.get(t.gameId))?.opponent_name).toBe('Hawks');
+  await refused(t.core, t.inspect, live, KEPT, 'Only a finished recorded Game can be corrected');
+  await refused(t.core, t.inspect, backlogged, KEPT, 'Only a finished recorded Game can be corrected');
+  await refused(member.core, member.inspect, t.gameId, KEPT, 'Only the Recorder can correct this Game');
+  await refused(second.core, second.inspect, t.gameId, KEPT, 'This Game is recorded on another Phone');
+
+  // the same change with the Opponent without U+0000 is accepted
+  await coreAt(t, LATER.toISOString()).correctGame(t.gameId, { ...KEPT, final: { team: 12, opponent: 8 } });
+});
+
+test('a Correction reaches the server once the phone syncs: its Events are on the server stand-in', async () => {
+  const t = await correctableGame();
+  await coreAt(t, LATER.toISOString()).correctGame(t.gameId, {
+    ...KEPT,
+    removed: [t.miss.id],
+    added: [{ period: 2, type: 'shot', x: 50, y: 90, value: 3, made: true }],
+  });
+  await t.core.flush();
+
+  const written = (await t.inspect.events.where('game_id').equals(t.gameId).sortBy('seq')).slice(-3);
+  expect(written).toHaveLength(3);
+  for (const event of written) expect(t.server.rows.events.get(event.id)).toMatchObject(event);
+  expect(await t.inspect.outbox.count()).toBe(0);
+});
+
+test('home keeps a Game closed while a Retraction is its last Event, since a live End Game holds (ADR 0012)', async () => {
+  const t = await correctableGame();
+  // a Member's Phone can hold a Retraction after End Game before the Correction's own End Game lands
+  await t.inspect.events.add({ ...NO_FIELDS, id: 'late-retraction', game_id: t.gameId, seq: 99, client_ts: LATER.toISOString(), period: 2, type: 'retraction', retracts_id: t.miss.id });
+
+  expect((await t.core.home()).liveGameId).toBeUndefined();
+});
+
+test("Undo cannot reopen a corrected Game: with a Correction's End Game beside the original, Undo is refused and writes nothing", async () => {
+  const t = await correctableGame();
+  await coreAt(t, LATER.toISOString()).correctGame(t.gameId, { ...KEPT, removed: [t.miss.id] });
+  await t.core.flush();
+  t.link.up = false;
+  const events = await t.inspect.events.count();
+  const outbox = await t.inspect.outbox.count();
+
+  await expect(t.core.undo(t.gameId)).rejects.toThrow('This Game has ended');
+  expect(await t.inspect.events.count()).toBe(events);
+  expect(await t.inspect.outbox.count()).toBe(outbox);
+});
+
+test("correctGame refuses an added Event the Game's sport does not count, and writes nothing", async () => {
+  const t = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await t.core.addAthlete({ name: 'Casey' });
+  const softball = await t.core.startGame({ athleteId, ...GAME_SETUP, sport: 'softball', periodFormat: 'innings' });
+  await t.core.endGame(softball, { teamScore: 1, opponentScore: 0 });
+  const basketball = await t.core.startGame({ athleteId, ...GAME_SETUP, sport: 'basketball', periodFormat: 'quarters' });
+  await t.core.endGame(basketball, { teamScore: 1, opponentScore: 0 });
+  await t.core.flush();
+  t.link.up = false;
+  const events = await t.inspect.events.count();
+  const outbox = await t.inspect.outbox.count();
+  const change = (added: CorrectionChange['added']): CorrectionChange => ({ opponentName: 'Hawks', gameDate: '2026-10-30', final: { team: 1, opponent: 0 }, removed: [], added });
+
+  await expect(t.core.correctGame(softball, change([{ period: 1, type: 'shot', x: 50, y: 90, value: 2, made: true }]))).rejects.toThrow('This Event is not one of this sport');
+  await expect(t.core.correctGame(basketball, change([{ period: 1, type: 'plate_appearance', outcome: 'single', rbi: 0 }]))).rejects.toThrow('This Event is not one of this sport');
+  expect(await t.inspect.events.count()).toBe(events);
+  expect(await t.inspect.outbox.count()).toBe(outbox);
+
+  // a softball Game takes a Plate Appearance, which is its own kind of Event
+  await expect(t.core.correctGame(softball, change([{ period: 1, type: 'plate_appearance', outcome: 'single', rbi: 0 }]))).resolves.toBeUndefined();
+});
+
+test("practiceFocus counts a finished basketball Game whose log ends with a Retraction after its End Game, as a Member's Phone holds it mid-download", async () => {
+  const t = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await t.core.addAthlete({ name: 'Casey' });
+  const gameId = await t.core.startGame({ athleteId, ...GAME_SETUP, sport: 'basketball', periodFormat: 'quarters' });
+  await splitAt(t.core, gameId, 3);
+  const steal = await t.core.recordTile(gameId, 'steal');
+  await t.core.endGame(gameId, { teamScore: 0, opponentScore: 0 });
+  await t.core.flush();
+  // a Correction removes the steal and ends the Game again; that End Game is cut off here, leaving the Retraction last
+  t.link.up = false;
+  await t.core.correctGame(gameId, { opponentName: 'Hawks', gameDate: '2026-10-30', final: { team: 0, opponent: 0 }, removed: [steal.id], added: [] });
+  const closing = (await t.inspect.events.where('game_id').equals(gameId).sortBy('seq')).at(-1)!;
+  expect(closing.type).toBe('game_end');
+  await t.inspect.events.delete(closing.id);
+  expect((await t.inspect.events.where('game_id').equals(gameId).sortBy('seq')).at(-1)).toMatchObject({ type: 'retraction', retracts_id: steal.id });
+
+  expect((await t.core.practiceFocus(athleteId)).map((card) => card.title)).toEqual(['Free Throws when tired']);
 });
 
 test("deletionSummary's games count leaves out a removed Game", async () => {
@@ -4571,6 +4944,11 @@ const LIVE_READ_MODELS: Record<keyof LiveReads, () => Promise<void>> = {
     const gameId = await basketballGame(core);
     await followsWrite(() => core.canRemoveGame(gameId), () => core.endGame(gameId, FINAL), (can) => can);
   },
+  correction: async () => {
+    const { core } = setup();
+    const gameId = await basketballGame(core);
+    await followsWrite(() => core.correction(gameId), () => core.endGame(gameId, FINAL), (correction) => correction !== undefined);
+  },
   photoCount: async () => {
     const { core } = setup();
     await followsWrite(() => core.photoCount(), () => core.addAthlete({ name: 'Casey', photo: new Blob(['jpeg bytes'], { type: 'image/jpeg' }) }), (count) => count === 1);
@@ -4847,6 +5225,37 @@ test('a Season for an Athlete the Phone does not hold is refused, and nothing is
   expect(await inspect.outbox.count()).toBe(0);
 });
 
+test('startSeason refuses a jersey number holding U+0000, with no Season written or queued, and takes the same Season without it', async () => {
+  const t = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await t.core.addAthlete({ name: 'Casey' });
+  const start = (jerseyNumber: string) => t.core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-30', jerseyNumber });
+  const outbox = await t.inspect.outbox.count();
+
+  for (const jerseyNumber of ['7\x00', '\x00']) {
+    await expect(start(jerseyNumber)).rejects.toThrow("That name or number holds a character that can't be saved");
+  }
+  expect(await t.inspect.seasons.count()).toBe(0);
+  expect(await t.inspect.outbox.count()).toBe(outbox);
+
+  await expect(start('7')).resolves.toEqual(expect.any(String));
+  await expect(t.core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-11-01', jerseyNumber: '8' })).resolves.toEqual(expect.any(String));
+});
+
+test('editSeason refuses a jersey number holding U+0000, with the Season row as it was and nothing queued', async () => {
+  const t = setup(new Date(2026, 9, 30, 12));
+  const athleteId = await t.core.addAthlete({ name: 'Casey' });
+  const id = await t.core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-30', jerseyNumber: '7' });
+  const before = await t.inspect.seasons.get(id);
+  const outbox = await t.inspect.outbox.count();
+
+  await expect(t.core.editSeason({ id, startDate: '2026-10-30', jerseyNumber: '9\x00' })).rejects.toThrow("That name or number holds a character that can't be saved");
+  expect(await t.inspect.seasons.get(id)).toEqual(before);
+  expect(await t.inspect.outbox.count()).toBe(outbox);
+
+  await t.core.editSeason({ id, startDate: '2026-10-30', jerseyNumber: '9' });
+  expect(await t.inspect.seasons.get(id)).toMatchObject({ jersey_number: '9' });
+});
+
 test("moving a Season's start date back takes the Games on or after it", async () => {
   const { core } = setup(new Date(2026, 9, 30, 12));
   const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
@@ -5103,11 +5512,13 @@ test("softball's picker keeps its own Seasons", async () => {
 
 // a future Season with a finished Game is listed in the picker, after the current one (ADR 0011)
 test("a Game dated after a future Season's start is in that Season's entry, which follows the current one", async () => {
-  const { core } = setup(new Date(2026, 9, 30, 12));
+  const t = setup(new Date(2026, 9, 30, 12));
+  const { core } = t;
   const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
   await scoredOn(core, athleteId, '2026-10-29');
   const future = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-11-15', jerseyNumber: '9' });
-  await scoredOn(core, athleteId, '2026-11-20');
+  // made on that day's clock, since startGame refuses a Game dated after today; the picker reads it from the 2026-10-30 core
+  await scoredOn(coreAt(t, '2026-11-20T12:00:00'), athleteId, '2026-11-20');
 
   const feed = await core.gameFeed(athleteId);
   // the first Season is the current one, so it comes first; the future Season has a Game, so it is listed
@@ -5121,7 +5532,8 @@ test("a Game dated after a future Season's start is in that Season's entry, whic
 });
 
 test('every finished Game of a sport is counted by exactly one entry of the picker', async () => {
-  const { core } = setup(new Date(2026, 9, 30, 12));
+  const t = setup(new Date(2026, 9, 30, 12));
+  const { core } = t;
   const athleteId = await core.addAthlete({ name: 'Casey', jerseyNumber: '12' });
   const a = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-10', jerseyNumber: '5' });
   const b = await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-10-20', jerseyNumber: '6' });
@@ -5132,7 +5544,7 @@ test('every finished Game of a sport is counted by exactly one entry of the pick
   await core.startSeason({ athleteId, sport: 'basketball', startDate: '2026-12-01', jerseyNumber: '3' });
   const s = await core.startSeason({ athleteId, sport: 'softball', startDate: '2026-10-28', jerseyNumber: '4' });
   for (const day of ['05', '12', '23', '29']) await scoredOn(core, athleteId, `2026-10-${day}`);
-  await scoredOn(core, athleteId, '2026-11-20');
+  await scoredOn(coreAt(t, '2026-11-20T12:00:00'), athleteId, '2026-11-20');
   // a softball Game before its Season, and one in it
   for (const gameDate of ['2026-10-27', '2026-10-29']) {
     const gameId = await core.startGame({ athleteId, opponentName: 'Rams', gameDate, sport: 'softball', periodFormat: 'innings' });

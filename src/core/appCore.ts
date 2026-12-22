@@ -1,31 +1,31 @@
-import type { Table } from 'dexie';
 import {
   BASES,
   OUTCOMES,
   PITCHES,
   type AthletePhotoRow,
-  type AthleteRow,
   type BaseMove,
   type EventRow,
   type GameRow,
   type GameTotals,
   type MadeAttempted,
-  type OutboxRow,
   type Outcome,
   type Pitch,
   type SeasonRow,
   type Store,
   type TileEventType,
 } from './store';
-import { RowRefused, type MemberRow, type Server, type SyncedTable, type UploadRow } from './server';
+import type { Server } from './server';
 import { createPhoneAccount } from './phoneAccount';
-import { battingRates, fold, type Base, type Batting, type Baserunning, type Counts, type Fold, type PitchCount, type Scores, type ShotSpot, type Shift, type Undoable } from './eventLog';
+import { createOtherPhones, type GoneMember } from './otherPhones';
+import { battingRates, fold, isTile, type Base, type Batting, type Baserunning, type Counts, type Fold, type PitchCount, type Scores, type ShotSpot, type Shift, type Undoable } from './eventLog';
 import { HALF_COURT } from './court';
-import { backlogProblem, eventsFromTotals, isRealDay, NO_FIELDS } from './totals';
-import { gameLineText, initials, seasonLabel, signed } from './words';
+import { backlogProblem, eventsFromTotals, hasNul, isRealDay, NO_FIELDS } from './totals';
+import { createSync } from './sync';
+import { gameLineText, initials, labelled, seasonLabel, signed, type Member } from './words';
 
 export type { TileEventType };
 export type { Base, Batting, Baserunning, Counts, PitchCount, Scores, Shift, StrikeKind, UndoableType } from './eventLog';
+export { SIGN_OUT_REFUSED } from './sync';
 
 export type GameFormat =
   | { sport: 'basketball'; periodFormat: 'halves' | 'quarters' | 'eighths' }
@@ -50,6 +50,33 @@ export interface BacklogEntry {
   gameDate: string;
   totals: GameTotals;
 }
+
+/** An Event a Correction can remove or add: the counted ones (ADR 0012). Sub In/Out, Score Snapshots, Periods, Pitches and End Game are not. */
+export type CorrectionEvent = { period: number } & (
+  | { type: 'shot'; x: number; y: number; value: 2 | 3; made: boolean }
+  | { type: 'free_throw'; made: boolean }
+  | { type: TileEventType }
+  | { type: 'plate_appearance'; outcome: Outcome; rbi: number }
+  | { type: 'baserunning'; base: BaseMove; stolen: boolean }
+);
+
+/** A finished recorded Game as its Recorder corrects it: its details, Final Score, and the counted Events it has (ADR 0012). */
+export type Correction = {
+  sport: GameRow['sport'];
+  opponentName: string;
+  gameDate: string;
+  final: Scores;
+  threePointers: boolean;
+  /** Names the Periods on the Edit screen, as the live screen does (periodLabel). */
+  periodFormat: GameRow['period_format'];
+  /** The phone's local date, YYYY-MM-DD: the latest date a Game can be dated (as gameSetup's gameDate). */
+  today: string;
+  lastPeriod: number;
+  events: (CorrectionEvent & { id: string })[];
+};
+
+/** A Correction as the Recorder makes it: the details, the Final Score, the Events to remove by id and the Events to add (ADR 0012). */
+export type CorrectionChange = { opponentName: string; gameDate: string; final: Scores; removed: string[]; added: CorrectionEvent[] };
 
 /** The Season form's prefill: today, and each sport's last number (ADR 0011). */
 export interface SeasonSetup {
@@ -82,23 +109,6 @@ const BUTTON_SIZE = 'buttonSize';
 const FIELD_MODE = 'fieldMode';
 // A photo is stored as its bytes (#217); a row a Phone stored before that holds the Blob itself
 const photoOf = (row?: AthletePhotoRow): Blob | undefined => row?.photo ?? (row?.bytes && new Blob([row.bytes], { type: row.type }));
-/** Settings key prefix, one per Athlete another account owns and shared with this phone (ADR 0004). */
-const SHARED = 'shared:';
-/** Settings key prefix, one per Game this phone first received by download: another phone records it (ADR 0009). */
-const RECEIVED = 'received:';
-/** Settings key prefix, one per Athlete the Owner removed this account from, valued with its name: the line the phone shows until its OK (ADR 0004). */
-const REMOVED = 'removed:';
-/** Settings key prefix, one per Athlete this Owner's phone holds the Members of, valued with their ids and labels as the phone last saw them (ADR 0004). */
-const MEMBERS = 'members:';
-/** Settings key prefix, one per Member this Owner's phone saw leave an Athlete: the line it shows until its OK (ADR 0004). */
-const GONE = 'gone:';
-type KeptMember = { id: string; label: string };
-const goneKey = (athleteId: string, memberId: string) => `${GONE}${athleteId} ${memberId}`;
-/** Settings key: the seq of the row the server last refused. Home's Refused Row notice reads it while that row still waits (#208, #237). */
-const REFUSED_ROW = 'refusedRow';
-const NOT_SYNCED = 'Not everything on this Athlete has synced yet';
-/** What Sign out says when the phone is not cleared: rows still queued, or the server refuses or cannot be reached. */
-export const SIGN_OUT_REFUSED = 'Could not sign out. Wait for everything to sync and check the connection, then try again.';
 /** What starting a Season says when it is refused: the sport already has one on that start date. */
 export const SEASON_REFUSED = 'Could not start the Season. This sport already has one starting on that date.';
 /** What editing a Season says when it is refused: another Season of the sport already starts on that date. */
@@ -107,6 +117,8 @@ export const SEASON_EDIT_REFUSED = 'Could not save the Season. This sport alread
 export const SEASON_NEEDS_DATE = 'A Season needs a start date';
 /** What starting a Season says when the Athlete is not on this Phone. */
 export const ATHLETE_NOT_HELD = 'This Athlete is not on this Phone';
+// an Athlete's name or number, or a Season's number, holding U+0000: refused before the write, never stripped (Postgres refuses it)
+const NUL_REFUSED = "That name or number holds a character that can't be saved";
 /** The reasons starting a Season is refused, each a sentence the form shows as it is. */
 export const SEASON_REFUSALS: readonly string[] = [SEASON_REFUSED, SEASON_NEEDS_DATE, ATHLETE_NOT_HELD];
 /** What editing a Season says when it is the first Season, or was removed. */
@@ -316,24 +328,6 @@ const groupOf = (gameDate: string, today: string): FeedGame['group'] => {
   return days <= 6 ? 'this-week' : 'earlier';
 };
 
-// The phone keeps its own columns of a downloaded row, whatever more the server sends.
-const pick = <T, K extends keyof T>(row: T, keys: K[]): Pick<T, K> => Object.fromEntries(keys.map((key) => [key, row[key]])) as Pick<T, K>;
-const athleteOf = (row: AthleteRow): AthleteRow => pick(row, ['id', 'owner_id', 'name', 'jersey_number', 'created_at', 'updated_at']);
-const gameOf = (row: GameRow): GameRow =>
-  pick(row, ['id', 'athlete_id', 'sport', 'period_format', 'opponent_name', 'game_date', 'created_at', 'updated_at', 'recorded_by', 'totals', 'removed', 'three_pointers']);
-const seasonOf = (row: SeasonRow): SeasonRow =>
-  pick(row, ['id', 'athlete_id', 'sport', 'start_date', 'jersey_number', 'created_at', 'updated_at', 'removed']);
-const eventOf = (row: EventRow): EventRow =>
-  pick(row, [
-    'id', 'game_id', 'seq', 'client_ts', 'period', 'type', 'retracts_id', 'court_x', 'court_y', 'shot_value', 'made', 'team_score', 'opponent_score', 'outcome', 'rbi', 'pitch', 'base', 'stolen',
-  ]);
-
-// the downloaded rows the phone does not hold yet, given what the store already has under their ids
-const lacking = <T>(rows: T[], held: (T | undefined)[]): T[] => rows.filter((_, i) => held[i] === undefined);
-// latest edit wins (ADR 0001): a downloaded Athlete, Game or Season replaces the phone's copy only when its edit is later
-const later = (row: { updated_at: string }, held?: { updated_at: string }) =>
-  !held || Date.parse(row.updated_at) > Date.parse(held.updated_at);
-
 // the order a sport's started Seasons sort in, oldest first: by start date, then the row made earlier, then id
 const bySeasonOrder = (a: SeasonRow, b: SeasonRow) => a.start_date.localeCompare(b.start_date) || a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id);
 
@@ -344,15 +338,8 @@ const seasonOn = (seasons: SeasonRow[], sport: GameRow['sport'], date: string): 
     .sort(bySeasonOrder)
     .at(-1);
 
-/** A Member as the Owner's list shows it: named by its sign-in email, or by when it joined when none was recorded. */
-export type Member = MemberRow & { label: string };
-const labelled = (member: MemberRow): Member => ({
-  ...member,
-  label: member.email ?? `Joined ${new Date(member.joined_at).toLocaleDateString()}`,
-});
-
-/** A Member an Owner's phone saw leave one of its Athletes, named for the line that says so (ADR 0004). */
-export type GoneMember = { athleteId: string; memberId: string; label: string; athleteName: string };
+export type { GoneMember } from './otherPhones';
+export type { Member } from './words';
 
 /** What deleting the account does to one Athlete the phone holds (ADR 0004): it passes to its first Member, is deleted with its Games, or this account leaves it. A Phone whose Session the server ended only clears itself: 'removed'. */
 export type AthleteFate =
@@ -432,6 +419,52 @@ const recorderOf = (game: GameRow, owner: string | undefined) => (game.recorded_
 /** The fields a command sets on its Event: its type, and whichever others that type carries. */
 type Fields = Pick<EventRow, 'type'> & Partial<EventRow>;
 
+// the live counted Events a Correction lists, in seq order, with the fields the Edit screen reads back (ADR 0012)
+const correctionEventsOf = (live: EventRow[]): (CorrectionEvent & { id: string })[] =>
+  live.flatMap((e): (CorrectionEvent & { id: string })[] => {
+    const at = { id: e.id, period: e.period };
+    // a counted Event always carries its fields (the schema's per-type CHECK), so the null checks only narrow the types
+    if (e.type === 'shot' && e.court_x !== null && e.court_y !== null && e.shot_value !== null) {
+      return [{ ...at, type: 'shot', x: e.court_x, y: e.court_y, value: e.shot_value, made: e.made === true }];
+    }
+    if (e.type === 'free_throw') return [{ ...at, type: 'free_throw', made: e.made === true }];
+    if (e.type === 'plate_appearance' && e.outcome !== null) return [{ ...at, type: 'plate_appearance', outcome: e.outcome, rbi: e.rbi ?? 0 }];
+    if (e.type === 'baserunning' && e.base !== null) return [{ ...at, type: 'baserunning', base: e.base, stolen: e.stolen === true }];
+    if (isTile(e.type)) return [{ ...at, type: e.type }];
+    return [];
+  });
+
+// the fields an added Event takes, set as the command that records it sets them; anything a command would refuse is refused here too (ADR 0012)
+const correctedFields = (event: CorrectionEvent, sport: GameRow['sport'], threePointers: boolean): Fields => {
+  if (!(event.type === 'shot' || event.type === 'free_throw' || event.type === 'plate_appearance' || event.type === 'baserunning' || isTile(event.type))) {
+    throw new Error('A Correction can only add a counted Event');
+  }
+  // a basketball Game counts Shots, Free Throws and tiles; softball and baseball count Plate Appearances and baserunning (the screens' split)
+  const ofSport = sport === 'basketball' ? event.type === 'shot' || event.type === 'free_throw' || isTile(event.type) : event.type === 'plate_appearance' || event.type === 'baserunning';
+  if (!ofSport) throw new Error('This Event is not one of this sport');
+  switch (event.type) {
+    case 'shot':
+      if (!isSpot(event.x) || !isSpot(event.y) || (event.value !== 2 && event.value !== 3) || typeof event.made !== 'boolean') {
+        throw new Error('A Shot needs a spot on the court and a value of 2 or 3');
+      }
+      if (event.value === 3 && !threePointers) throw new Error('This Game has Three-Pointers off');
+      return { type: 'shot', court_x: spot(event.x), court_y: spot(event.y), shot_value: event.value, made: event.made };
+    case 'free_throw':
+      if (typeof event.made !== 'boolean') throw new Error('A Free Throw needs a result');
+      return { type: 'free_throw', made: event.made };
+    case 'plate_appearance':
+      if (!OUTCOMES.includes(event.outcome) || !Number.isInteger(event.rbi) || event.rbi < 0 || event.rbi > 4) {
+        throw new Error('A Plate Appearance needs an Outcome and an RBI count of 0 to 4');
+      }
+      return { type: 'plate_appearance', outcome: event.outcome, rbi: event.rbi };
+    case 'baserunning':
+      if (!BASES.includes(event.base) || typeof event.stolen !== 'boolean') throw new Error('A baserunning move needs a base and whether it was a steal');
+      return { type: 'baserunning', base: event.base, stolen: event.stolen };
+    default:
+      return { type: event.type };
+  }
+};
+
 export function createAppCore({ clock, store, server }: { clock: () => Date; store: Store; server: Server }) {
   const now = () => clock().toISOString();
   // a Game's Events in seq order
@@ -445,26 +478,21 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
       .sort((a, b) => b.game_date.localeCompare(a.game_date));
   // the Athlete's started Seasons; a removed one is hidden on every Phone, as a Removed Game is (ADR 0006)
   const seasonsOf = async (athleteId: string) => (await store.seasons.where('athlete_id').equals(athleteId).toArray()).filter((s) => !s.removed);
-  // Every write queues its row for upload in the same transaction (ADR 0001), then tries to upload. The Game table is always in scope, since append reads the Game (ADR 0005).
-  const write = async <T>(tables: Table[], scope: () => Promise<T>): Promise<T> => {
-    const result = await store.transaction('rw', [...new Set([...tables, store.games, store.outbox])], scope);
-    void flush();
-    return result;
-  };
-  const queue = (table: SyncedTable, id: string) => store.outbox.add({ table, id });
   // The Event log's one append: the Game's Events are read once, a Backlogged or ended Game is refused before the command's decision
-  // (ADR 0005; a Game has ended while its last Event is a game_end), a Game another phone records is refused too (ADR 0009), and the Event and its
+  // (ADR 0005; a Game has ended while a live game_end holds, ADR 0012), a Game another phone records is refused too (ADR 0009), and the Event and its
   // Outbox row are written in one transaction. A decision of none writes nothing. One rw transaction at a time per store, so taps in
-  // quick succession still get distinct seqs. Undo alone may write to an ended Game, and only to retract its game_end (Undo End Game).
+  // quick succession still get distinct seqs. Undo alone may write to an ended Game, and only to retract its one live game_end (Undo End Game):
+  // a Correction's End Game is not undone that way, since the original would still close the Game and bring back its Final Score.
   function append(gameId: string, decide: (log: Fold) => Fields, options?: { undo?: boolean }): Promise<EventRow>;
   function append(gameId: string, decide: (log: Fold) => Fields | undefined, options?: { undo?: boolean }): Promise<EventRow | undefined>;
   function append(gameId: string, decide: (log: Fold) => Fields | undefined, { undo = false } = {}): Promise<EventRow | undefined> {
     return write([store.events, store.settings], async () => {
       if ((await store.games.get(gameId))?.totals) throw new Error('A Backlogged Game has no Events');
-      if (await store.settings.get(RECEIVED + gameId)) throw new Error('This Game is recorded on another Phone');
+      await others.refuseIfRecordedElsewhere(gameId);
       const events = await gameEvents(gameId).toArray();
       const log = fold(events, now());
-      if (log.ended && !(undo && log.undoable?.type === 'game_end')) throw new Error('This Game has ended');
+      const onlyEnd = log.live.filter((e) => e.type === 'game_end').length === 1;
+      if (log.ended && !(undo && log.undoable?.type === 'game_end' && onlyEnd)) throw new Error('This Game has ended');
       const fields = decide(log);
       if (!fields) return undefined;
       const event: EventRow = {
@@ -482,66 +510,10 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
     });
   }
 
-  // the row an outbox entry names, as it is now, and the id of its Athlete: a Game names its Athlete, an Event its Game
-  const loadRow = async ({ table, id }: OutboxRow): Promise<{ row: UploadRow; athleteId?: string } | undefined> => {
-    if (table === 'athletes') {
-      const athlete = await store.athletes.get(id);
-      return athlete && { row: athlete, athleteId: id };
-    }
-    if (table === 'games') {
-      const game = await store.games.get(id);
-      return game && { row: game, athleteId: game.athlete_id };
-    }
-    if (table === 'seasons') {
-      const season = await store.seasons.get(id);
-      return season && { row: season, athleteId: season.athlete_id };
-    }
-    const event = await store.events.get(id);
-    return event && { row: event, athleteId: (await store.games.get(event.game_id))?.athlete_id };
-  };
-
-  // the tables a download or a drop writes together, so each runs in one transaction over them
-  const phoneRows = [store.athletes, store.athletePhotos, store.games, store.events, store.seasons, store.settings];
-  // drops Athletes the phone no longer shares: their Games, Events, Seasons, photo and marker go with them
-  const dropAthletes = async (ids: string[]) => {
-    const gone = new Set(await store.games.where('athlete_id').anyOf(ids).primaryKeys());
-    await store.events.filter((e) => gone.has(e.game_id)).delete();
-    await store.games.bulkDelete([...gone]);
-    await store.seasons.where('athlete_id').anyOf(ids).delete();
-    await store.athletePhotos.bulkDelete(ids);
-    await store.athletes.bulkDelete(ids);
-    await store.settings.bulkDelete([...ids.map((id) => SHARED + id), ...ids.map((id) => MEMBERS + id), ...[...gone].map((id) => RECEIVED + id)]);
-    for (const id of ids) await store.settings.where('key').startsWith(GONE + id + ' ').delete();
-  };
   // the phone's sign-in: the Remembered Account, the ended-Session flag and the download markers (#172)
   const phone = createPhoneAccount(store, server);
-  // clears every table on this phone, as a sign-out or a deletion leaves it
-  const clearPhone = () => store.transaction('rw', store.tables, () => Promise.all(store.tables.map((table) => table.clear())));
-  // uploads one queued row as it is now; false when the server does not take it, and the row stays queued.
-  // A refusal (RowRefused) is recorded for Home by its row's seq; a dropped connection is not one, so it records nothing.
-  const sendEntry = async (entry: OutboxRow): Promise<boolean> => {
-    const loaded = await loadRow(entry);
-    if (!loaded) {
-      await store.outbox.delete(entry.seq!);
-      return true;
-    }
-    const athlete = await store.athletes.get(loaded.athleteId ?? '');
-    try {
-      await server.upload(entry.table, { ...loaded.row, owner_id: athlete?.owner_id });
-    } catch (error) {
-      // shortcut: one seq is kept, so a refused row that lands while an earlier one still waits clears the notice until the next drain, upgrade with a set of refused seqs
-      if (error instanceof RowRefused) await store.settings.put({ key: REFUSED_ROW, value: String(entry.seq) });
-      return false;
-    }
-    await store.outbox.delete(entry.seq!);
-    return true;
-  };
-  const queuedOn = async (athleteId: string) => {
-    for (const entry of await store.outbox.toArray()) {
-      if ((await loadRow(entry))?.athleteId === athleteId) return true;
-    }
-    return false;
-  };
+  // what this phone knows about other phones: the five markers and an Owner's Members bookkeeping (#304)
+  const others = createOtherPhones(store);
 
   // the Athlete a Phone opens on when none is chosen: the one whose newest Game that is not removed is latest, else the first Athlete added
   const openingAthleteId = async (): Promise<string | undefined> => {
@@ -565,145 +537,9 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
     if (opening) await store.settings.put({ key: SELECTED_ATHLETE, value: opening });
   };
 
-  // an Owner's phone keeps each Athlete's Members as it last saw them: a kept one this read lacks is gone, and its line waits for OK (ADR 0004)
-  const keepMembers = async (athlete: AthleteRow, members: MemberRow[]) => {
-    // a Member listed again is no Member gone: its line, if it still waits for OK, goes
-    await store.settings.bulkDelete(members.map((m) => goneKey(athlete.id, m.member_id)));
-    const kept = (await store.settings.get(MEMBERS + athlete.id))?.value;
-    for (const { id, label } of kept ? (JSON.parse(kept) as KeptMember[]) : []) {
-      if (members.some((m) => m.member_id === id)) continue;
-      const value = { athleteId: athlete.id, memberId: id, label, athleteName: athlete.name };
-      await store.settings.put({ key: goneKey(athlete.id, id), value: JSON.stringify(value) });
-    }
-    await store.settings.put({ key: MEMBERS + athlete.id, value: JSON.stringify(members.map((m) => ({ id: m.member_id, label: labelled(m).label }))) });
-  };
-
-  // Brings the account's rows down: Athletes, Games and Seasons the phone lacks or holds an older edit of, Events it lacks.
-  // Fetched before the transaction, since Dexie cannot span the network. Nothing here is queued for upload.
-  // `leaving` is the Athlete a Member's own Leave drops: its drop records no removal.
-  // shortcut: every visible Event is fetched on each sign-in, launch and reconnect, not only the missing ones, fine for one child's Games; upgrade with a per-Game seq cursor when a season's Events get slow to fetch
-  const download = async (leaving?: string) => {
-    const before = await server.session();
-    const [athletes, games, events, seasons] = await Promise.all([
-      server.download('athletes'),
-      server.download('games'),
-      server.download('events'),
-      server.download('seasons'),
-    ]);
-    // the Members of each Athlete this account owns, read before the session check below: a Session that ends during a read reads as none, and the check drops it
-    const owned = before === undefined ? [] : athletes.filter((a) => a.owner_id === before);
-    const memberReads = await Promise.all(
-      owned.map(async (athlete) => ({
-        athlete,
-        members: await server.members(athlete.id).catch((error: unknown) => {
-          console.error(error);
-          return undefined;
-        }),
-      })),
-    );
-    // Athletes are dropped or marked only for an account signed in both before and after the downloads: a signed-out or lapsed session drops none
-    const me = before !== undefined && before === (await server.session()) ? before : undefined;
-    await store.transaction('rw', phoneRows, async () => {
-      // a shared Athlete the server no longer sends was shared with this phone, so its Owner removed this account or it left (ADR 0004).
-      // An Athlete this phone made is never marked, so a sign-in as another account cannot delete its unsynced rows.
-      // a marker names the account that downloaded the Athlete, so only that account's sign-in drops it; one still holding 'shared' is from before, and counts as this account's
-      const sent = new Set(athletes.map((a) => a.id));
-      const departed =
-        me === undefined
-          ? []
-          : (await store.settings.where('key').startsWith(SHARED).toArray())
-              .filter(({ value }) => value === me || value === 'shared')
-              .map(({ key }) => key.slice(SHARED.length))
-              .filter((id) => !sent.has(id));
-      if (departed.length > 0) {
-        const dropped = (await store.athletes.bulkGet(departed)).filter((a): a is AthleteRow => a !== undefined);
-        await dropAthletes(departed);
-        await store.settings.bulkPut(dropped.filter((a) => a.id !== leaving).map((a) => ({ key: REMOVED + a.id, value: a.name })));
-      }
-      // an Athlete the server sends again is not removed any more, so a line still waiting for its OK goes
-      await store.settings.bulkDelete(athletes.map((a) => REMOVED + a.id));
-      if (me !== undefined) {
-        await store.settings.bulkPut(athletes.filter((a) => a.owner_id !== me).map((a) => ({ key: SHARED + a.id, value: me })));
-        for (const { athlete, members } of memberReads) if (members) await keepMembers(athlete, members);
-      }
-      const athleteRows = athletes.map(athleteOf);
-      const athleteHeld = await store.athletes.bulkGet(athleteRows.map((r) => r.id));
-      // ownership moves only on the server (ADR 0004), so a held Athlete takes the server's owner even when its own edit is not newer
-      for (const [i, row] of athleteRows.entries()) {
-        const held = athleteHeld[i];
-        if (held && held.owner_id !== row.owner_id) await store.athletes.update(row.id, { owner_id: row.owner_id });
-      }
-      await store.athletes.bulkPut(athleteRows.filter((r, i) => later(r, athleteHeld[i])));
-      const gameRows = games.map(gameOf);
-      const gameHeld = await store.games.bulkGet(gameRows.map((r) => r.id));
-      // a Game this phone lacks was recorded by another phone (ADR 0009), so it is marked; a row the phone holds never is
-      await store.settings.bulkPut(lacking(gameRows, gameHeld).map((r) => ({ key: RECEIVED + r.id, value: 'received' })));
-      await store.games.bulkPut(gameRows.filter((r, i) => later(r, gameHeld[i])));
-      // a Season is not a recording, so it is never marked received
-      const seasonRows = seasons.map(seasonOf);
-      const seasonHeld = await store.seasons.bulkGet(seasonRows.map((r) => r.id));
-      await store.seasons.bulkPut(seasonRows.filter((r, i) => later(r, seasonHeld[i])));
-      // an Event never changes, so the phone takes only the ones it lacks
-      const eventRows = events.map(eventOf);
-      await store.events.bulkAdd(lacking(eventRows, await store.events.bulkGet(eventRows.map((r) => r.id))));
-      // only a download that confirmed the session counts: an unconfirmed one may have come back empty (ADR 0007), so it chooses nothing either
-      if (me !== undefined) {
-        await chooseOpening();
-        await phone.confirmDownload(me);
-      }
-    });
-  };
-
-  // Uploads in sequence order, each row as it is now. A row the server cannot take stays queued, and so do the rows behind it.
-  // shortcut: a row the server refuses holds up every row behind it until someone fixes it, upgrade when a row behind it should upload past the refusal
-  const drain = async () => {
-    const owner = await server.session();
-    if (!owner) {
-      await phone.noteEndedSession();
-      return;
-    }
-    await phone.remember(owner);
-    // a sign-in downloads before anything uploads, so the server's newer copies land before this phone's older ones go up
-    if (await phone.needsDownload(owner)) {
-      try {
-        await download();
-        await phone.markDownloaded(owner);
-      } catch (error) {
-        // the marker stays unset, so the next flush tries again; uploads go on, and the server keeps the later edit either way
-        console.error(error);
-      }
-    }
-    // signing in makes the account the Owner of the phone's Athletes
-    await store.athletes
-      .toCollection()
-      .filter((a) => a.owner_id === undefined)
-      .modify({ owner_id: owner });
-    // a Game recorded before sign-in takes its Recorder now, while it still waits to upload; a downloaded Game is not this phone's
-    const waiting = (await store.outbox.toArray()).flatMap((entry) => (entry.table === 'games' ? [entry.id] : []));
-    await store.games
-      .where('id')
-      .anyOf(waiting)
-      .and((g) => g.recorded_by === undefined)
-      .modify({ recorded_by: owner });
-    for (const entry of await store.outbox.orderBy('seq').toArray()) {
-      if (!(await sendEntry(entry))) return;
-    }
-  };
-  // one task at a time, each starting after the one before it has finished: a drain, or the account's deletion
-  let draining: Promise<unknown> = Promise.resolve();
-  const exclusive = <T>(task: () => Promise<T>): Promise<T> => {
-    const run = draining.then(task);
-    draining = run.catch(console.error);
-    return run;
-  };
-  const after = (task: () => Promise<void>): Promise<void> => exclusive(task).catch(console.error);
-  const flush = () => after(drain);
-  // launch and reconnect: the download runs again, after any drain in flight, then the queue uploads (ADR 0004)
-  const refresh = () =>
-    after(async () => {
-      await phone.forgetDownload();
-      await drain();
-    });
+  // Sync: the Outbox, the upload, the download and the one-at-a-time rule (GLOSSARY: Sync). A command hands it its write or says what it wants (#305)
+  const sync = createSync({ store, server, phone, others, chooseOpening });
+  const { write, queue, flush, refresh } = sync;
 
   // whether this phone's account recorded the Game (its Recorder), or the phone is signed out with none
   const isRecorder = async (game: GameRow) =>
@@ -789,6 +625,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
 
   return {
     async addAthlete({ name, jerseyNumber, photo }: { name: string; jerseyNumber?: string; photo?: Blob }): Promise<string> {
+      if (hasNul(name) || hasNul(jerseyNumber ?? '')) throw new Error(NUL_REFUSED);
       const id = crypto.randomUUID();
       const ts = now();
       // read before the transaction: a non-Dexie await inside its scope ends it early
@@ -803,6 +640,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
     },
 
     async editAthlete({ id, name, jerseyNumber, photo }: { id: string; name: string; jerseyNumber: string; photo?: Blob }): Promise<void> {
+      if (hasNul(name) || hasNul(jerseyNumber)) throw new Error(NUL_REFUSED);
       // read before the transaction, as in addAthlete
       const row = photo && { athlete_id: id, bytes: await photo.arrayBuffer(), type: photo.type };
       await write([store.athletes, store.athletePhotos], async () => {
@@ -822,7 +660,8 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
       threePointers = true,
     }: { athleteId: string; opponentName: string; gameDate: string; threePointers?: boolean } & GameFormat): Promise<string> {
       const opponent = opponentName.trim();
-      if (!opponent || !/^\d{4}-\d{2}-\d{2}$/.test(gameDate)) throw new Error('A Game needs an Opponent and a date');
+      if (!opponent || hasNul(opponent) || !/^\d{4}-\d{2}-\d{2}$/.test(gameDate) || !isRealDay(gameDate)) throw new Error('A Game needs an Opponent and a date');
+      if (gameDate > localDate(clock())) throw new Error("A Game can't be dated after today.");
       const id = crypto.randomUUID();
       const date = clock();
       // the signed-in account records the Game; a signed-out phone's Game takes its Recorder at sign-in
@@ -855,6 +694,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
     }: { athleteId: string; sport: GameRow['sport']; startDate: string; jerseyNumber: string }): Promise<string> {
       // the pattern alone lets 2026-02-31 through, which Postgres refuses for ever, so the day must be a real one too
       if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !isRealDay(startDate)) throw new Error(SEASON_NEEDS_DATE);
+      if (hasNul(jerseyNumber)) throw new Error(NUL_REFUSED);
       const id = crypto.randomUUID();
       const ts = now();
       // the check and the add share one transaction, so two quick taps cannot both pass the check
@@ -874,6 +714,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
     async editSeason({ id, startDate, jerseyNumber }: { id: string; startDate: string; jerseyNumber: string }): Promise<void> {
       // the pattern alone lets 2026-02-31 through, so the day must be a real one too
       if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !isRealDay(startDate)) throw new Error(SEASON_NEEDS_DATE);
+      if (hasNul(jerseyNumber)) throw new Error(NUL_REFUSED);
       // the check and the update share one transaction, as startSeason's do
       await write([store.seasons], async () => {
         const season = await store.seasons.get(id);
@@ -975,6 +816,26 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
       };
     },
 
+    /** The Edit screen's prefill: a finished recorded Game this account records on this Phone, with its counted Events; undefined otherwise (ADR 0012). Live. */
+    async correction(gameId: string): Promise<Correction | undefined> {
+      const game = await store.games.get(gameId);
+      // the Events are read before the Recorder check: a liveQuery stops observing once a helper's await has run, so the check goes last
+      const log = fold(await gameEvents(gameId).toArray(), now());
+      if (!game || game.removed || game.totals || !log.ended || !log.final) return undefined;
+      if (!(await isRecorder(game)) || (await others.isRecordedElsewhere(gameId))) return undefined;
+      return {
+        sport: game.sport,
+        opponentName: game.opponent_name,
+        gameDate: game.game_date,
+        final: log.final,
+        threePointers: game.three_pointers !== false,
+        periodFormat: game.period_format,
+        today: localDate(clock()),
+        lastPeriod: log.period,
+        events: correctionEventsOf(log.live),
+      };
+    },
+
     /** Writes the Event to the store before resolving (ADR 0001). */
     recordTile(gameId: string, type: TileEventType): Promise<EventRow> {
       return append(gameId, () => ({ type }));
@@ -998,7 +859,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
       await write([store.events, store.settings], async () => {
         const game = await store.games.get(gameId);
         if (!game || game.totals) throw new Error('Only a Game in progress can turn on Three-Pointers');
-        if (await store.settings.get(RECEIVED + gameId)) throw new Error('This Game is recorded on another Phone');
+        await others.refuseIfRecordedElsewhere(gameId);
         if (fold(await gameEvents(gameId).toArray(), now()).ended) throw new Error('This Game has ended');
         await store.games.update(gameId, { three_pointers: true, updated_at: now() });
         await queue('games', gameId);
@@ -1062,6 +923,57 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
     /** Appends a Retraction for the newest Event not yet retracted; no Event is changed. On an ended Game that is its End Game, this reopens it (Undo End Game). */
     undo(gameId: string): Promise<EventRow | undefined> {
       return append(gameId, ({ undoable }) => undoable && { type: 'retraction', retracts_id: undoable.id }, { undo: true });
+    },
+
+    /** A Correction (ADR 0012): the Game's details, its Final Score, the counted Events removed by Retraction and the ones added, in one transaction. Refused, with nothing written, for a Game `correction` would not offer and for a change the Event log refuses. */
+    async correctGame(gameId: string, change: CorrectionChange): Promise<void> {
+      // the Athlete is read for the Recorder check, so its table is in the scope too
+      await write([store.athletes, store.events, store.settings], async () => {
+        const game = await store.games.get(gameId);
+        if (!game || game.removed || game.totals) throw new Error('Only a finished recorded Game can be corrected');
+        if (!(await isRecorder(game))) throw new Error('Only the Recorder can correct this Game');
+        await others.refuseIfRecordedElsewhere(gameId);
+        const events = await gameEvents(gameId).toArray();
+        const log = fold(events, now());
+        if (!log.ended) throw new Error('Only a finished recorded Game can be corrected');
+
+        // the details are checked as startGame checks them, and the Final Score as End Game does
+        const opponent = change.opponentName.trim();
+        const { gameDate, final } = change;
+        if (!opponent || hasNul(opponent) || !/^\d{4}-\d{2}-\d{2}$/.test(gameDate) || !isRealDay(gameDate)) throw new Error('A Game needs an Opponent and a date');
+        if (gameDate > localDate(clock())) throw new Error("A Game can't be dated after today.");
+        if (!isScore(final.team) || !isScore(final.opponent)) throw new Error('A Final Score is whole numbers from 0 to 999.');
+
+        // each removed id is a live counted Event of this Game, named once; `removed` keeps the seq order of the log
+        const removedIds = new Set(change.removed);
+        if (removedIds.size !== change.removed.length) throw new Error('A Correction removes each Event once');
+        const removed = correctionEventsOf(log.live).filter((e) => removedIds.has(e.id));
+        if (removed.length !== removedIds.size) throw new Error('A Correction can only remove a live counted Event of this Game');
+
+        const threePointers = game.three_pointers !== false;
+        const added = change.added.map((event) => {
+          if (!Number.isInteger(event.period) || event.period < 1 || event.period > log.period) throw new Error('A Period must be from 1 to the last Period');
+          return { period: event.period, fields: correctedFields(event, game.sport, threePointers) };
+        });
+
+        if (opponent !== game.opponent_name || gameDate !== game.game_date) {
+          await store.games.update(gameId, { opponent_name: opponent, game_date: gameDate, updated_at: now() });
+          await queue('games', gameId);
+        }
+        let seq = events.at(-1)?.seq ?? 0;
+        const addEvent = async (period: number, fields: Fields) => {
+          const event: EventRow = { ...NO_FIELDS, id: crypto.randomUUID(), game_id: gameId, seq: ++seq, client_ts: now(), period, ...fields };
+          await store.events.add(event);
+          await queue('events', event.id);
+        };
+        for (const target of removed) await addEvent(target.period, { type: 'retraction', retracts_id: target.id });
+        for (const { period, fields } of added) await addEvent(period, fields);
+        // a Correction that writes Events ends with a new End Game, so a Phone on a build before Corrections still sees the Game finished (ADR 0012)
+        const finalChanged = log.final?.team !== final.team || log.final?.opponent !== final.opponent;
+        if (removed.length + added.length > 0 || finalChanged) {
+          await addEvent(log.period, { type: 'game_end', team_score: final.team, opponent_score: final.opponent });
+        }
+      });
     },
 
     gameSetup,
@@ -1140,13 +1052,16 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
       for (const game of [...games].reverse()) {
         // a Backlogged Game has no Events, so it is never the one in progress (ADR 0005); a removed Game is never in progress either, since a second phone may hold its row before its Events (ADR 0008)
         if (game.totals || game.removed) continue;
-        if ((await gameEvents(game.id).last())?.type !== 'game_end') unclosed.push(game);
+        // a game_end as the last Event closes the Game: nothing after it can retract it, so it is live. Any other last Event
+        // needs the fold, since a Retraction after a live game_end (a Correction downloaded mid-way) still leaves the Game closed (ADR 0012)
+        if ((await gameEvents(game.id).last())?.type === 'game_end') continue;
+        if (!fold(await gameEvents(game.id).toArray(), now()).ended) unclosed.push(game);
       }
       const session = (await phone.account())?.id;
       // the newest Game that End Game has not closed is the one in progress, and only its Recorder's phone records on it
       // a Game stored before Recorders were is the Owner's; one waiting on sign-in has no Recorder yet, and this phone recorded it
       // a Game this phone received is another phone's to record, so it is skipped (ADR 0009)
-      const received = await store.settings.bulkGet(unclosed.map((game) => RECEIVED + game.id));
+      const received = await others.recordedElsewhere(unclosed.map((game) => game.id));
       const liveGameId = unclosed.find((game, i) => !received[i] && recorderOf(game, athlete.owner_id) === session)?.id;
       // each sport's number: its current Season's, else the Athlete's own while the current Season is the first (ADR 0011)
       const seasonRows = await seasonsOf(athlete.id);
@@ -1170,12 +1085,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
 
     /** The first download of a sign-in (ADR 0007): rejects unless the download confirms this phone's session, so the screen can say so and offer Retry. */
     firstDownload(): Promise<void> {
-      return exclusive(async () => {
-        await download();
-        if (!(await phone.downloadConfirmed())) {
-          throw new Error('The Athletes were not downloaded: the session could not be confirmed');
-        }
-      });
+      return sync.firstDownload();
     },
 
     liveGame,
@@ -1249,10 +1159,10 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
       for (const game of await gamesNewestFirst(athleteId)) {
         if (games.length === 5) break;
         if (game.sport !== 'basketball') continue;
-        const events = await gameEvents(game.id).toArray();
-        // a Game has ended while its last Event is a game_end
-        if (events.at(-1)?.type !== 'game_end') continue;
-        games.push({ periodFormat: game.period_format, events: fold(events, now()).live });
+        // a Game has ended while a live game_end holds (ADR 0012)
+        const log = fold(await gameEvents(game.id).toArray(), now());
+        if (!log.ended) continue;
+        games.push({ periodFormat: game.period_format, events: log.live });
       }
       return practiceFocusOf(games);
     },
@@ -1305,10 +1215,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
 
     /** Makes the signed-in account a Member of the Invite's Athlete, then brings the Athlete and its Games down; resolves to the Athlete's name (ADR 0004). */
     async acceptInvite(token: string): Promise<string> {
-      // cleared first, so a download that fails after the accept is retried by the next flush
-      await phone.forgetDownload();
-      const athleteId = await server.acceptInvite(token);
-      await exclusive(download);
+      const athleteId = await sync.acceptInvite(token);
       return (await store.athletes.get(athleteId))?.name ?? 'Athlete';
     },
 
@@ -1328,62 +1235,32 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
     /** The Owner removes a Member; the Member's phone drops the Athlete at its next download (ADR 0004). */
     async removeMember(athleteId: string, memberId: string): Promise<void> {
       await server.removeMember(athleteId, memberId);
-      // a Member the Owner removes is no Member gone: the kept list drops it, so the next download adds no line
-      const kept = (await store.settings.get(MEMBERS + athleteId))?.value;
-      if (kept) {
-        const rest = (JSON.parse(kept) as KeptMember[]).filter((m) => m.id !== memberId);
-        await store.settings.put({ key: MEMBERS + athleteId, value: JSON.stringify(rest) });
-      }
+      await others.forgetMember(athleteId, memberId);
     },
 
     /** A Member leaves an Athlete: the Athlete drops from this phone now, and the Games it recorded stay with the Athlete (ADR 0004). */
     async leave(athleteId: string): Promise<void> {
-      // once the membership is gone the server refuses this phone's rows on the Athlete, so they upload first and the leave waits for them
-      await flush();
-      // this Athlete's rows go up past other Athletes' rows the server refuses, which stay queued
-      for (const entry of await store.outbox.orderBy('seq').toArray()) {
-        if ((await loadRow(entry))?.athleteId === athleteId) await sendEntry(entry);
-      }
-      if (await queuedOn(athleteId)) {
-        // a removed Member's download no longer sends the Athlete, so it drops it; if the download fails, the rows still wait
-        try {
-          // queued like a drain, so a deletion that starts meanwhile waits for it and it cannot refill the phone
-          await exclusive(() => download(athleteId));
-        } catch {
-          throw new Error(NOT_SYNCED);
-        }
-        if (await store.athletes.get(athleteId)) throw new Error(NOT_SYNCED);
-        return;
-      }
-      await server.leave(athleteId);
-      // the drop may take the chosen Athlete, so the Phone chooses again in the same transaction
-      await store.transaction('rw', phoneRows, async () => {
-        await dropAthletes([athleteId]);
-        await chooseOpening();
-      });
-      void flush();
+      await sync.leave(athleteId);
     },
 
     /** The Athletes the Owner removed this account from, named, until each one's OK clears it (ADR 0004). Live. */
     async removedAthletes(): Promise<{ id: string; name: string }[]> {
-      const lines = await store.settings.where('key').startsWith(REMOVED).toArray();
-      return lines.map(({ key, value }) => ({ id: key.slice(REMOVED.length), name: value }));
+      return others.removedAthletes();
     },
 
     /** The OK on a removal line: it stays cleared, reload included. */
     async clearRemovedAthlete(athleteId: string): Promise<void> {
-      await store.settings.delete(REMOVED + athleteId);
+      await others.clearRemoved([athleteId]);
     },
 
     /** The Members an Owner's phone saw leave its Athletes, named, until each one's OK clears it (ADR 0004). Live. */
     async goneMembers(): Promise<GoneMember[]> {
-      const lines = await store.settings.where('key').startsWith(GONE).toArray();
-      return lines.map(({ value }) => JSON.parse(value) as GoneMember);
+      return others.goneMembers();
     },
 
     /** The OK on a gone Member's line: it stays cleared, reload included. */
     async clearGoneMember(athleteId: string, memberId: string): Promise<void> {
-      await store.settings.delete(goneKey(athleteId, memberId));
+      await others.clearGoneMember(athleteId, memberId);
     },
 
     /** The photos this phone holds, which Sign out clears. Read here, so the Sign out screen needs no connection. */
@@ -1397,7 +1274,7 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
       // a remembered Account with no live session may still exist on the server, unless the server ended its session: then the phone acts as having no Account
       await phone.refuseIfUnreachable(me);
       // a signed-in phone first brings the server's owners down, so an Athlete that passed to this account reads as its own
-      if (me !== undefined) await exclusive(download);
+      if (me !== undefined) await sync.download();
       const athletes = await store.athletes.orderBy('created_at').toArray();
       // the server ended this phone's session: deletion clears only this phone, so every Athlete reads as removed from it
       const ended = (await phone.phoneAccount()).state === 'session-ended';
@@ -1413,50 +1290,28 @@ export function createAppCore({ clock, store, server }: { clock: () => Date; sto
           return { name: a.name, fate: 'deleted', games: await store.games.where('athlete_id').equals(a.id).and((g) => !g.removed).count() };
         }),
       );
-      const pending = await store.outbox.toArray();
+      // read before the photos are counted, as the Outbox always was here
+      const { notSynced } = await sync.status();
       return {
         athletes: fates,
         photos: await store.athletePhotos.where('athlete_id').anyOf(athletes.map((a) => a.id)).count(),
-        unsynced: new Set(pending.map(({ table, id }) => `${table}:${id}`)).size,
+        unsynced: notSynced,
       };
     },
 
     /** Signs this phone out: the Account and its rows stay on the server, and this phone is cleared. Rejects, and the phone keeps its rows, while anything is still queued or the server refuses. */
-    async signOut(): Promise<void> {
-      // as leave does, the queue uploads first; a row the server refuses stays queued and refuses the sign-out
-      await flush();
-      return exclusive(async () => {
-        if ((await store.outbox.count()) > 0) throw new Error(SIGN_OUT_REFUSED);
-        try {
-          await server.signOut();
-        } catch {
-          throw new Error(SIGN_OUT_REFUSED);
-        }
-        await clearPhone();
-      });
+    signOut(): Promise<void> {
+      return sync.signOut();
     },
 
     /** Deletes the account and everything it owns on the server, then clears this phone back to first run. A refusal by the server leaves the phone as it was, and so does an Account the phone remembers but cannot reach now. */
     deleteAccount(): Promise<void> {
-      return exclusive(async () => {
-        const live = await server.session();
-        // a remembered Account with no live session may still exist on the server, so this refuses rather than clear the phone, unless the server ended its session: then it clears without a server call
-        await phone.refuseIfUnreachable(live);
-        // a phone not signed in has no account on the server, so only its own rows go
-        if (live !== undefined) await server.deleteAccount();
-        await clearPhone();
-      });
+      return sync.deleteAccount();
     },
 
     /** The sync badge's read: how many rows still live only on the phone, and whether the server has refused one (Refused Row). Whether the phone is signed in is phoneAccount's (ADR 0007). Live. */
-    async sync(): Promise<{ notSynced: number; refused: boolean }> {
-      const pending = await store.outbox.toArray();
-      // the notice holds only while the refused row is still queued: its landing or its drop from the Outbox ends it
-      const refusedSeq = (await store.settings.get(REFUSED_ROW))?.value;
-      return {
-        notSynced: new Set(pending.map(({ table, id }) => `${table}:${id}`)).size,
-        refused: pending.some(({ seq }) => String(seq) === refusedSeq),
-      };
+    sync(): Promise<{ notSynced: number; refused: boolean }> {
+      return sync.status();
     },
 
     /** Where the phone stands: signed out, the first download due, signed in, or the server ended the session (ADR 0007). Live. */

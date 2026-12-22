@@ -101,6 +101,9 @@ const countsIn = (sport: GameRow['sport'], totals: GameTotals): unknown[] => {
 // a count as a row from another phone may hold it: missing, null, not a number or negative reads as 0, and a count is capped at 999
 const readCount = (n: unknown): number => (typeof n === 'number' && n > 0 ? Math.min(Math.floor(n), 999) : 0);
 
+// a text Postgres refuses when it holds U+0000: refused before the write, never stripped, since the Recorder typed it
+export const hasNul = (text: string): boolean => text.includes('\u0000');
+
 // a real calendar day from 1900 on: the date must survive a round trip, so 2026-02-31 and 0000-00-00 fail (Postgres refuses both)
 export const isRealDay = (day: string): boolean => {
   const [year, month, date] = day.split('-').map(Number);
@@ -110,7 +113,7 @@ export const isRealDay = (day: string): boolean => {
 /** The sentence to show for a Backlogged Game entry that must not be saved, or undefined when it may be (ADR 0005). */
 export const backlogProblem = (entry: Omit<BacklogEntry, 'athleteId'>, today: string): string | undefined => {
   const { sport, opponentName, gameDate, totals } = entry;
-  if (opponentName.trim() === '') return 'A Game needs an Opponent.';
+  if (opponentName.trim() === '' || hasNul(opponentName)) return 'A Game needs an Opponent.';
   if (!/^\d{4}-\d{2}-\d{2}$/.test(gameDate) || !isRealDay(gameDate)) return 'A Game needs a date, as YYYY-MM-DD.';
   if (gameDate > today) return "A Game can't be dated after today.";
   // basketball's Totals carry shots; softball's and baseball's carry outcomes

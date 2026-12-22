@@ -3,6 +3,7 @@ import {
   BUTTON_SIZES,
   arcPreset,
   movesFrom,
+  periodLabel,
   zoneOf,
   SCORE_MAX,
   SEASON_EDIT_REFUSALS,
@@ -12,6 +13,8 @@ import {
   type BacklogEntry,
   type Base,
   type ButtonSize,
+  type Correction,
+  type CorrectionEvent,
   type GameFormat,
   type GameSetup,
   type FeedGame,
@@ -797,7 +800,8 @@ function SetupFields({ athleteId, setup, onCancel }: { athleteId: string; setup:
   const [gameDate, setGameDate] = useState(setup.gameDate);
   // a second tap before the Game shows on screen would start a second Game: run's block refuses it
   const { run, alert, busy } = useCommand();
-  const valid = opponent.trim() !== '' && gameDate !== '';
+  // a Game is recorded as it is played, so a date after today (the prefilled day) has no Start
+  const valid = opponent.trim() !== '' && gameDate !== '' && gameDate <= setup.gameDate;
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!valid) return;
@@ -846,7 +850,7 @@ function SetupFields({ athleteId, setup, onCancel }: { athleteId: string; setup:
         </label>
         <label>
           Date
-          <input type="date" value={gameDate} onChange={(e) => setGameDate(e.target.value)} required />
+          <input type="date" value={gameDate} max={setup.gameDate} onChange={(e) => setGameDate(e.target.value)} required />
         </label>
         <button className="primary" disabled={!valid || busy}>
           Start
@@ -888,14 +892,19 @@ function SwitchPhoto({ athlete, next }: { athlete: AthleteFields; next: Home['ne
 }
 
 function HomeScreen({ athlete, next }: { athlete: AthleteFields; next: Home['next'] }) {
-  const [form, setForm] = useState<'add' | 'edit' | 'setup' | 'settings' | 'backlog'>();
+  const [form, setForm] = useState<'add' | 'edit' | 'setup' | 'settings' | 'backlog' | 'correct'>();
   const [tab, setTab] = useState<Tab>('home');
   // the finished Game whose summary is open, from either tab
   const [summary, setSummary] = useState<string>();
+  // the Games tab's sport and Season, held here so a summary's Back returns to them; a change of Athlete clears them
+  const [chosen, setChosen] = useState<Season['sport']>();
+  const [chosenKey, setChosenKey] = useState<string>();
   // a change of Athlete closes the forms that belong to the Athlete they were opened over; an Edit past Game belongs to its own Game
   const [shown, setShown] = useState(athlete.id);
   if (athlete.id !== shown) {
     setShown(athlete.id);
+    setChosen(undefined);
+    setChosenKey(undefined);
     if (form === 'edit' || form === 'setup' || (form === 'backlog' && !summary)) setForm(undefined);
   }
   // the number beside the Athlete is the one of the sport the season card reports, or the Athlete's own when no card is on screen; nothing until this Athlete reports
@@ -920,6 +929,8 @@ function HomeScreen({ athlete, next }: { athlete: AthleteFields; next: Home['nex
       />
     );
   }
+  // a finished recorded Game's Edit (ADR 0012): over its summary, and not closed by a change of Athlete, as a Backlogged Game's edit is not
+  if (form === 'correct' && summary) return <CorrectionForm gameId={summary} athleteName={athlete.name} onDone={() => setForm(undefined)} />;
   if (form) {
     return <AthleteForm athlete={form === 'edit' ? athlete : undefined} onDone={() => setForm(undefined)} />;
   }
@@ -929,6 +940,7 @@ function HomeScreen({ athlete, next }: { athlete: AthleteFields; next: Home['nex
         gameId={summary}
         onBack={() => setSummary(undefined)}
         onEdit={() => setForm('backlog')}
+        onCorrect={() => setForm('correct')}
         onRemoved={() => {
           setSummary(undefined);
           setTab('home');
@@ -939,7 +951,11 @@ function HomeScreen({ athlete, next }: { athlete: AthleteFields; next: Home['nex
   if (tab === 'games' || tab === 'insights') {
     return (
       <div className="tab-screen">
-        {tab === 'games' ? <GamesTab key={athlete.id} athleteId={athlete.id} onOpen={setSummary} /> : <InsightsTab athleteId={athlete.id} />}
+        {tab === 'games' ? (
+          <GamesTab key={athlete.id} athleteId={athlete.id} onOpen={setSummary} chosen={chosen} setChosen={setChosen} chosenKey={chosenKey} setChosenKey={setChosenKey} />
+        ) : (
+          <InsightsTab athleteId={athlete.id} />
+        )}
         <TabBar tab={tab} onTab={setTab} />
       </div>
     );
@@ -1233,11 +1249,23 @@ function SeasonTiles({ season, games }: { season: Season; games: number }) {
   );
 }
 
-/** The Games tab: All, then a chip for each sport with finished Games. A sport with more than one Season shows a Season picker under the chips, the current Season chosen on arrival (ADR 0011); the chosen Season's season tiles sit above its Games, which the feed filters to it. */
-function GamesTab({ athleteId, onOpen }: { athleteId: string; onOpen: (gameId: string) => void }) {
+/** The Games tab: All, then a chip for each sport with finished Games. A sport with more than one Season shows a Season picker under the chips, the current Season chosen until another is picked (ADR 0011); HomeScreen holds the choice, so it survives a summary; the chosen Season's season tiles sit above its Games, which the feed filters to it. */
+function GamesTab({
+  athleteId,
+  onOpen,
+  chosen,
+  setChosen,
+  chosenKey,
+  setChosenKey,
+}: {
+  athleteId: string;
+  onOpen: (gameId: string) => void;
+  chosen: Season['sport'] | undefined;
+  setChosen: (sport: Season['sport'] | undefined) => void;
+  chosenKey: string | undefined;
+  setChosenKey: (key: string | undefined) => void;
+}) {
   const feed = useLive((live) => live.gameFeed(athleteId), [athleteId]);
-  const [chosen, setChosen] = useState<Season['sport']>();
-  const [chosenKey, setChosenKey] = useState<string>();
   if (!feed) return null;
   const seasons = feed.seasons;
   const season = seasons.find((s) => s.sport === chosen);
@@ -1307,10 +1335,24 @@ function ScoreLabel({ name, children }: { name: string; children: ReactNode }) {
 }
 
 /** A finished Game's summary, a result card: its badge and Final Score, the Opponent, date and the Athlete's line; basketball adds Plus/Minus, Playing Share and the tiles. */
-function GameSummary({ gameId, onBack, onEdit, onRemoved }: { gameId: string; onBack: () => void; onEdit: () => void; onRemoved: () => void }) {
+function GameSummary({
+  gameId,
+  onBack,
+  onEdit,
+  onCorrect,
+  onRemoved,
+}: {
+  gameId: string;
+  onBack: () => void;
+  onEdit: () => void;
+  onCorrect: () => void;
+  onRemoved: () => void;
+}) {
   const game = useLive((live) => live.gameSummary(gameId), [gameId]);
   // only a Backlogged Game its Recorder entered has an entry to edit (ADR 0005); its Recorder can remove any finished Game (ADR 0008)
   const backlog = useLive((live) => live.backlogEntry(gameId), [gameId], { optional: true });
+  // a finished recorded Game its Recorder is on corrects with Events (ADR 0012); the two Edits never both apply
+  const correction = useLive((live) => live.correction(gameId), [gameId], { optional: true });
   const removable = useLive((live) => live.canRemoveGame(gameId), [gameId], { optional: true });
   // Remove asks first, and the confirm step says only what leaves the app: the Game is hidden, not erased (ADR 0006)
   const [confirming, setConfirming] = useState(false);
@@ -1363,6 +1405,7 @@ function GameSummary({ gameId, onBack, onEdit, onRemoved }: { gameId: string; on
         )}
       </section>
       {backlog && <button onClick={onEdit}>Edit</button>}
+      {correction && <button onClick={onCorrect}>Edit</button>}
       {removable && !confirming && <button onClick={() => setConfirming(true)}>Remove</button>}
       {removable && confirming && (
         <section className="card">
@@ -1497,6 +1540,191 @@ function BacklogFields({
           Cancel
         </button>
       </form>
+    </main>
+  );
+}
+
+/** Edit Game (ADR 0012): a finished recorded Game's Recorder corrects its details, Final Score and counted Events. Loads its prefill before the fields, as BacklogForm does. */
+function CorrectionForm({ gameId, athleteName, onDone }: { gameId: string; athleteName: string; onDone: () => void }) {
+  const correction = useLive((live) => live.correction(gameId), [gameId]);
+  // an Edit labels the Game's own Athlete: another tab can select another one while this form is open
+  const summary = useLive((live) => live.gameSummary(gameId), [gameId]);
+  // the Game was removed, here or on another phone: the form returns, and its summary leaves too (#164)
+  useEffect(() => {
+    if (correction === null) onDone();
+  }, [correction]);
+  if (!correction) return null;
+  return <CorrectionFields gameId={gameId} athleteName={summary?.athleteName ?? athleteName} correction={correction} onDone={onDone} />;
+}
+
+/** An Event as the entry controls make it, before its Period is set: Omit over each kind of Event, so each keeps its own fields. */
+type DistributeOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+type CorrectionEntry = DistributeOmit<CorrectionEvent, 'period'>;
+
+/** A counted Event's row on the Edit screen, in the words the live screen's Undo uses (words.ts). */
+function correctionLabel(event: CorrectionEvent): string {
+  switch (event.type) {
+    // a Shot names its Zone too, so two Shots of one result read apart (GLOSSARY: Zone)
+    case 'shot':
+      return `${shotLabel(event.value, event.made)} · ${zoneLabel(zoneOf(event.x, event.y, event.value))}`;
+    case 'free_throw':
+      return freeThrowLabel(event.made);
+    case 'plate_appearance':
+      return event.rbi > 0 ? `${outcomeLabel(event.outcome)} · ${event.rbi} RBI` : outcomeLabel(event.outcome);
+    case 'baserunning':
+      return baseLabel(event.base, event.stolen);
+    default:
+      return TILE_LABELS[event.type];
+  }
+}
+
+/** The fields hold what the Recorder types from the first render on; the prefill only seeds them. Remove hides a counted Event and an Add holds a new one: nothing is written until Save. */
+function CorrectionFields({ gameId, athleteName, correction, onDone }: { gameId: string; athleteName: string; correction: Correction; onDone: () => void }) {
+  const [opponent, setOpponent] = useState(correction.opponentName);
+  const [gameDate, setGameDate] = useState(correction.gameDate);
+  const [teamScore, setTeamScore] = useState(String(correction.final.team));
+  const [opponentScore, setOpponentScore] = useState(String(correction.final.opponent));
+  // the counted Events Remove hides, by id, and the Events Add holds, in the order they were added
+  const [removed, setRemoved] = useState<string[]>([]);
+  const [added, setAdded] = useState<CorrectionEvent[]>([]);
+  // the Period whose Add panel is open; one at a time. Its armed Outcome and Stole belong to that panel, so closing it clears them
+  const [adding, setAdding] = useState<number>();
+  const [armed, setArmed] = useState<Outcome>();
+  const [stealing, setStealing] = useState(false);
+  // a second tap before the save lands would write a second Correction: run's block refuses it
+  const { run, alert, busy } = useCommand();
+  // a removed id that another phone's Correction retracted is no longer live, and the core refuses a Correction that names it
+  const hidden = removed.filter((id) => correction.events.some((event) => event.id === id));
+  const today = correction.today;
+  const whole = (text: string) => /^\d+$/.test(text) && Number(text) <= SCORE_MAX;
+  const scoresWhole = whole(teamScore) && whole(opponentScore);
+  const ready = opponent.trim() !== '' && gameDate !== '' && gameDate <= today && scoresWhole;
+  // the Events the Game counts as it is edited: the counted ones not hidden, then the added ones
+  const counted = [...correction.events.filter((event) => !hidden.includes(event.id)), ...added];
+  const toggle = (period: number) => {
+    setAdding(adding === period ? undefined : period);
+    setArmed(undefined);
+    setStealing(false);
+  };
+  const addEvent = (period: number, entry: CorrectionEntry) => setAdded((list) => [...list, { ...entry, period }]);
+  const submit = () => {
+    if (!ready) return;
+    run((core) => core.correctGame(gameId, { opponentName: opponent.trim(), gameDate, final: { team: Number(teamScore), opponent: Number(opponentScore) }, removed: hidden, added }), {
+      block: true,
+      onDone,
+    });
+  };
+  return (
+    <main>
+      <h1>Edit Game</h1>
+      <label>
+        Opponent
+        <input value={opponent} onChange={(e) => setOpponent(e.target.value)} required autoComplete="off" />
+      </label>
+      <label>
+        Date
+        <input type="date" value={gameDate} max={today} onChange={(e) => setGameDate(e.target.value)} required />
+      </label>
+      <section className="card">
+        <h2>Final Score</h2>
+        <div className="counts">
+          <label>
+            <ScoreLabel name={athleteName}>score</ScoreLabel>
+            <input value={teamScore} onChange={(e) => setTeamScore(e.target.value)} inputMode="numeric" autoComplete="off" />
+          </label>
+          <label>
+            Opponent score
+            <input value={opponentScore} onChange={(e) => setOpponentScore(e.target.value)} inputMode="numeric" autoComplete="off" />
+          </label>
+        </div>
+      </section>
+      {Array.from({ length: correction.lastPeriod }, (_, i) => i + 1).map((period) => {
+        const name = periodLabel(correction.periodFormat, period);
+        const existing = correction.events.filter((event) => event.period === period && !hidden.includes(event.id));
+        const pending = added.flatMap((event, index) => (event.period === period ? [{ event, index }] : []));
+        // this Period's counts, as its entry controls show them: its counted Events as edited
+        const inPeriod = counted.filter((event) => event.period === period);
+        const freeThrows = inPeriod.flatMap((event) => (event.type === 'free_throw' ? [event.made] : []));
+        const tiles = Object.fromEntries(
+          (Object.keys(TILE_LABELS) as TileEventType[]).map((type) => [type, inPeriod.filter((event) => event.type === type).length]),
+        ) as Record<TileEventType, number>;
+        const open = adding === period;
+        return (
+          <section key={period} className="card" aria-label={name}>
+            <h2>{name}</h2>
+            <ul>
+              {existing.map((event) => (
+                <li key={event.id}>
+                  {correctionLabel(event)}{' '}
+                  <button aria-label={`Remove ${correctionLabel(event)}`} onClick={() => setRemoved((list) => [...list, event.id])}>
+                    Remove
+                  </button>
+                </li>
+              ))}
+              {pending.map(({ event, index }) => (
+                <li key={`added:${index}`}>
+                  {correctionLabel(event)}{' '}
+                  <button aria-label={`Remove ${correctionLabel(event)}`} onClick={() => setAdded((list) => list.filter((_, i) => i !== index))}>
+                    Remove
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <button aria-label={open ? `Close ${name}` : `Add to ${name}`} aria-expanded={open} onClick={() => toggle(period)}>
+              {open ? 'Close' : 'Add'}
+            </button>
+            {open &&
+              (correction.sport === 'basketball' ? (
+                <>
+                  <ShotEntry threePointers={correction.threePointers} tally="" onShot={(shot) => addEvent(period, { type: 'shot', ...shot })} />
+                  <FreeThrowRow
+                    made={freeThrows.filter(Boolean).length}
+                    attempted={freeThrows.length}
+                    onFreeThrow={(made) => addEvent(period, { type: 'free_throw', made })}
+                  />
+                  <StatTiles tiles={tiles} onTile={(type) => addEvent(period, { type })} />
+                </>
+              ) : (
+                <section className="plate-appearance" aria-label="Plate Appearance">
+                  <PlateAppearanceEntry
+                    pending={armed}
+                    onPending={setArmed}
+                    onPlateAppearance={(pa) => {
+                      setArmed(undefined);
+                      addEvent(period, { type: 'plate_appearance', ...pa });
+                    }}
+                  />
+                  {/* the live row's shape without the Diamond: a Correction has no 'on base' state */}
+                  <div className="base-moves" role="group" aria-label="Base">
+                    <button className={stealing ? 'primary' : undefined} aria-pressed={stealing} onClick={() => setStealing(!stealing)}>
+                      Stole
+                    </button>
+                    {(Object.keys(BASE_LABELS) as BaseMove[]).map((base) => (
+                      <button
+                        key={base}
+                        onClick={() => {
+                          setStealing(false);
+                          addEvent(period, { type: 'baserunning', base, stolen: stealing });
+                        }}
+                      >
+                        {BASE_LABELS[base]}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              ))}
+          </section>
+        );
+      })}
+      {/* above Save, where a Recorder reaching Save reads it, as BacklogFields places it */}
+      {gameDate > today && <p role="alert">A Game can't be dated after today.</p>}
+      {!scoresWhole && <p role="alert">Scores are whole numbers from 0 to {SCORE_MAX}.</p>}
+      {alert && <p role="alert">{alert}</p>}
+      {(opponent.trim() === '' || gameDate === '') && <p className="quiet">Opponent, Date and Final Score are needed to save.</p>}
+      <button className="primary" disabled={!ready || busy} onClick={submit}>
+        Save
+      </button>
+      <button onClick={() => onDone()}>Cancel</button>
     </main>
   );
 }
@@ -1885,17 +2113,17 @@ const clampSpot = (n: number) => Math.min(100, Math.max(0, n));
 
 /** Shot entry: tap the spot, then MAKE or MISS. Nothing is saved until the result tap (plan: Shot entry). */
 function ShotEntry({
-  run,
-  gameId,
   threePointers,
   tally,
-  onRecorded,
+  onShot,
+  onTurnOnThreePointers,
 }: {
-  run: Run;
-  gameId: string;
   threePointers: boolean;
   tally: string;
-  onRecorded: (label: string) => void;
+  /** `refused` puts the Spot back if the store refuses the Shot */
+  onShot: (shot: PendingShot & { made: boolean }, refused: () => void) => void;
+  /** Shown only when given; `onDone` runs once the store has turned Three-Pointers on */
+  onTurnOnThreePointers?: (onDone: () => void) => void;
 }) {
   const [pending, setPending] = useState<PendingShot>();
   const court = useRef<SVGSVGElement>(null);
@@ -1929,17 +2157,12 @@ function ShotEntry({
     if (!pending || !value) return;
     const spot = pending;
     setPending(undefined);
-    run((core) => core.recordShot(gameId, { x: spot.x, y: spot.y, value, made }), {
-      onDone: () => onRecorded(shotLabel(value, made)),
-      onRefused: () => setPending((current) => current ?? spot),
-    });
+    onShot({ x: spot.x, y: spot.y, value, made }, () => setPending((current) => current ?? spot));
   };
   // the 3PT button that replaces this one is disabled until a Spot is picked, so the court takes a keyboard Recorder's focus (#248)
   const turnOn = () =>
-    run((core) => core.turnOnThreePointers(gameId), {
-      onDone: () => {
-        if (!pending) court.current?.focus();
-      },
+    onTurnOnThreePointers?.(() => {
+      if (!pending) court.current?.focus();
     });
   return (
     <div className="shot-entry">
@@ -1952,9 +2175,11 @@ function ShotEntry({
             3PT
           </button>
         ) : (
-          <button className="turn-on" onClick={turnOn}>
-            Turn on 3PT
-          </button>
+          onTurnOnThreePointers && (
+            <button className="turn-on" onClick={turnOn}>
+              Turn on 3PT
+            </button>
+          )
         )}
         <button className="make" disabled={!pending} onClick={() => record(true)}>
           MAKE
@@ -1964,6 +2189,106 @@ function ShotEntry({
         </button>
         <p className="shot-count">{tally}</p>
       </div>
+    </div>
+  );
+}
+
+/** The Free Throw row: MAKE and MISS record one, and the count reads made/attempted. */
+function FreeThrowRow({ made, attempted, onFreeThrow }: { made: number; attempted: number; onFreeThrow: (made: boolean) => void }) {
+  return (
+    <div className="free-throws" role="group" aria-label="Free Throw">
+      <button className="make" onClick={() => void onFreeThrow(true)}>
+        MAKE
+      </button>
+      <span className="ft-count">
+        <small>Free Throws</small>
+        <span className="count">
+          {made}/{attempted}
+        </span>
+      </span>
+      <button className="miss" onClick={() => void onFreeThrow(false)}>
+        MISS
+      </button>
+    </div>
+  );
+}
+
+/** The stat tiles: one tap records a Stat; `flash` is the tile LiveGame flashes once the store saves it. */
+function StatTiles({ tiles, flash, onTile }: { tiles: Record<TileEventType, number>; flash?: TileEventType; onTile: (type: TileEventType) => void }) {
+  return (
+    <div className="tiles">
+      {(Object.keys(TILE_LABELS) as TileEventType[]).map((type) => (
+        <button key={type} className={flash === type ? 'tile flash' : 'tile'} onClick={() => void onTile(type)}>
+          {TILE_LABELS[type]} <span className="count">{tiles[type]}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** The Outcome grid and its RBI chips. The armed Outcome stays in LiveGame: Undo and Next period clear it, and the batting line hides while it is up. */
+function PlateAppearanceEntry({
+  pending,
+  onPending,
+  onPlateAppearance,
+}: {
+  pending?: Outcome;
+  onPending: (outcome?: Outcome) => void;
+  onPlateAppearance: (entry: { outcome: Outcome; rbi: number }) => void;
+}) {
+  return (
+    <>
+      <div className="outcomes" role="group" aria-label="Outcome">
+        <div className="group-head">
+          <span className="group-label">Outcome</span>
+        </div>
+        {OUTCOMES.map((outcome) => (
+          <button key={outcome} aria-pressed={pending === outcome} className={pending === outcome ? 'primary' : undefined} onClick={() => onPending(outcome)}>
+            {OUTCOME_LABELS[outcome]}
+          </button>
+        ))}
+      </div>
+      {pending && (
+        <div className="rbi" role="group" aria-label="RBI">
+          <div className="group-head">
+            <span className="group-label">RBI?</span>
+            <button onClick={() => onPending(undefined)}>Cancel</button>
+          </div>
+          {[0, 1, 2, 3, 4].map((rbi) => (
+            <button key={rbi} onClick={() => onPlateAppearance({ outcome: pending, rbi })}>
+              {rbi} RBI
+            </button>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** The Base row, up while the Athlete is on base. Stole stays in LiveGame: a Game Complete unmounts this row, and Stole must survive it. */
+function BaserunningEntry({
+  onBase,
+  stealing,
+  onStealing,
+  onBaserunning,
+}: {
+  onBase?: Base;
+  stealing: boolean;
+  onStealing: (stealing: boolean) => void;
+  onBaserunning: (move: { base: BaseMove; stolen: boolean }) => void;
+}) {
+  if (!onBase) return null;
+  return (
+    <div className="base-moves" role="group" aria-label="Base">
+      <Diamond onBase={onBase} />
+      <button className={stealing ? 'primary' : undefined} aria-pressed={stealing} onClick={() => onStealing(!stealing)}>
+        Stole
+      </button>
+      {movesFrom(onBase).map((base) => (
+        <button key={base} onClick={() => void onBaserunning({ base, stolen: stealing })}>
+          {BASE_LABELS[base]}
+        </button>
+      ))}
     </div>
   );
 }
@@ -2121,9 +2446,7 @@ function LiveGame({ gameId, onEnded, onDone }: { gameId: string; onEnded: (gameI
   const tapFreeThrow = (made: boolean) => run((core) => core.recordFreeThrow(gameId, made), { onDone: () => setToast({ label: freeThrowLabel(made) }) });
   const tapPitch = (pitch: Pitch) => run((core) => core.recordPitch(gameId, pitch), { onDone: () => setToast({ label: PITCH_LABELS[pitch] }) });
   // the armed Outcome clears at the tap and comes back if the store refuses it
-  const pick = (rbi: number) => {
-    if (!pending) return;
-    const outcome = pending;
+  const pick = ({ outcome, rbi }: { outcome: Outcome; rbi: number }) => {
     setPending(undefined);
     run((core) => core.recordPlateAppearance(gameId, { outcome, rbi }), {
       onDone: () => setToast({ label: outcomeLabel(outcome, game.count?.strikeout) }),
@@ -2131,14 +2454,20 @@ function LiveGame({ gameId, onEnded, onDone }: { gameId: string; onEnded: (gameI
     });
   };
   // Stole clears at the tap and comes back if the store refuses the move
-  const tapBase = (base: BaseMove) => {
-    const stolen = stealing;
+  const tapBase = ({ base, stolen }: { base: BaseMove; stolen: boolean }) => {
     setStealing(false);
     run((core) => core.recordBaserunning(gameId, { base, stolen }), {
       onDone: () => setToast({ label: baseLabel(base, stolen) }),
       onRefused: () => setStealing(stolen),
     });
   };
+  // the Spot comes back through refused if the store refuses the Shot (ShotEntry)
+  const tapShot = (shot: PendingShot & { made: boolean }, refused: () => void) =>
+    run((core) => core.recordShot(gameId, shot), {
+      onDone: () => setToast({ label: shotLabel(shot.value, shot.made) }),
+      onRefused: refused,
+    });
+  const turnOnThreePointers = (onDone: () => void) => run((core) => core.turnOnThreePointers(gameId), { onDone });
   const adjust = (side: 'team' | 'opponent', delta: 1 | -1) => {
     run((core) => core.adjustScore(gameId, side, delta), { onDone: () => setToast({ label: EVENT_LABELS.score }) });
   };
@@ -2174,32 +2503,11 @@ function LiveGame({ gameId, onEnded, onDone }: { gameId: string; onEnded: (gameI
   const closed = game.onCourt ? game.shifts.slice(0, -1) : game.shifts;
   const shots = (
     <>
-      <ShotEntry run={run} gameId={gameId} threePointers={game.threePointers} tally={shotTallyText(game)} onRecorded={(label) => setToast({ label })} />
-      <div className="free-throws" role="group" aria-label="Free Throw">
-        <button className="make" onClick={() => void tapFreeThrow(true)}>
-          MAKE
-        </button>
-        <span className="ft-count">
-          <small>Free Throws</small>
-          <span className="count">
-            {game.freeThrows.made}/{game.freeThrows.attempted}
-          </span>
-        </span>
-        <button className="miss" onClick={() => void tapFreeThrow(false)}>
-          MISS
-        </button>
-      </div>
+      <ShotEntry threePointers={game.threePointers} tally={shotTallyText(game)} onShot={tapShot} onTurnOnThreePointers={turnOnThreePointers} />
+      <FreeThrowRow made={game.freeThrows.made} attempted={game.freeThrows.attempted} onFreeThrow={tapFreeThrow} />
     </>
   );
-  const otherStats = (
-    <div className="tiles">
-      {(Object.keys(TILE_LABELS) as TileEventType[]).map((type) => (
-        <button key={type} className={flash?.type === type ? 'tile flash' : 'tile'} onClick={() => void tap(type)}>
-          {TILE_LABELS[type]} <span className="count">{game.tiles[type]}</span>
-        </button>
-      ))}
-    </div>
-  );
+  const otherStats = <StatTiles tiles={game.tiles} flash={flash?.type} onTile={tap} />;
   // softball and baseball: one tap on an Outcome, then its RBI chip records the Plate Appearance
   const plateAppearance = (
     <section className="plate-appearance" aria-label="Plate Appearance">
@@ -2215,47 +2523,8 @@ function LiveGame({ gameId, onEnded, onDone }: { gameId: string; onEnded: (gameI
           </button>
         ))}
       </div>
-      <div className="outcomes" role="group" aria-label="Outcome">
-        <div className="group-head">
-          <span className="group-label">Outcome</span>
-        </div>
-        {OUTCOMES.map((outcome) => (
-          <button
-            key={outcome}
-            aria-pressed={pending === outcome}
-            className={pending === outcome ? 'primary' : undefined}
-            onClick={() => setPending(outcome)}
-          >
-            {OUTCOME_LABELS[outcome]}
-          </button>
-        ))}
-      </div>
-      {pending && (
-        <div className="rbi" role="group" aria-label="RBI">
-          <div className="group-head">
-            <span className="group-label">RBI?</span>
-            <button onClick={() => setPending(undefined)}>Cancel</button>
-          </div>
-          {[0, 1, 2, 3, 4].map((rbi) => (
-            <button key={rbi} onClick={() => void pick(rbi)}>
-              {rbi} RBI
-            </button>
-          ))}
-        </div>
-      )}
-      {game.onBase && (
-        <div className="base-moves" role="group" aria-label="Base">
-          <Diamond onBase={game.onBase} />
-          <button className={stealing ? 'primary' : undefined} aria-pressed={stealing} onClick={() => setStealing(!stealing)}>
-            Stole
-          </button>
-          {movesFrom(game.onBase).map((base) => (
-            <button key={base} onClick={() => void tapBase(base)}>
-              {BASE_LABELS[base]}
-            </button>
-          ))}
-        </div>
-      )}
+      <PlateAppearanceEntry pending={pending} onPending={setPending} onPlateAppearance={pick} />
+      <BaserunningEntry onBase={game.onBase} stealing={stealing} onStealing={setStealing} onBaserunning={tapBase} />
       {/* softball: the batting line leaves the screen while the RBI or Base group is up; it stays in the page (#273) */}
       <dl className="batting" hidden={Boolean(pending || game.onBase)}>
         {[

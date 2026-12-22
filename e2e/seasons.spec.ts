@@ -355,3 +355,32 @@ test('choosing All or another sport forgets the Season chosen', async ({ page })
   await page.getByRole('button', { name: 'Basketball', exact: true }).click();
   await expect(picker.getByRole('button', { name: /to now$/ })).toHaveAttribute('aria-pressed', 'true');
 });
+
+test('Back from a Game summary returns to the sport and the Season chosen on the Games tab', async ({ page }) => {
+  await twoSeasons(page);
+  await openBasketballOnGamesTab(page);
+  const picker = page.getByRole('group', { name: 'Seasons' });
+  await picker.getByRole('button', { name: /^Before / }).click();
+  await page.getByRole('button', { name: /Opponent/ }).first().click();
+  await expect(page.getByRole('heading', { name: 'Opponent' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Basketball', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(picker.getByRole('button', { name: /^Before / })).toHaveAttribute('aria-pressed', 'true');
+  await expect(picker.getByRole('button', { name: /to now$/ })).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByRole('button', { name: /Opponent/ })).toHaveCount(2);
+});
+
+test('a second Athlete opens the Games tab on All, not on the sport and Season the first Athlete chose', async ({ page }) => {
+  await twoSeasons(page);
+  await openBasketballOnGamesTab(page);
+  await page.getByRole('button', { name: 'Home', exact: true }).click();
+  await page.getByRole('button', { name: 'Add Athlete' }).click();
+  await page.getByLabel('Athlete name').fill('Dana');
+  await page.getByRole('button', { name: 'Add Athlete' }).click();
+  await expect(page.getByRole('heading', { name: 'Dana' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Games', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'All', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('group', { name: 'Seasons' })).toHaveCount(0);
+});
